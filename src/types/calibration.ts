@@ -23,4 +23,5 @@ export type SavedProfile = {
     name: string
     savedAt: string
     settings: SliderSettings
+    phoneModel?: string
 }

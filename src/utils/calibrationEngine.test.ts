@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { calibrate, DEFAULT_SETTINGS } from './calibrationEngine'
+import { compensatePhoneMeasurement } from './phoneProfiles'
 
 describe('calibrate', () => {
     it('always clamps all slider values to the 0-100 range', () => {
@@ -25,5 +26,21 @@ describe('calibrate', () => {
         )
         expect(result.clipping).toBe(true)
         expect(result.settings.contrast).toEqual({ r: 15, g: 15, b: 15 })
+    })
+
+    it('applies phone sensor compensation when a phone profile is provided', () => {
+        const measurements = { 'mid-gray': { r: 130, g: 110, b: 90 } }
+        const uncompensated = calibrate(measurements)
+        const compensated = calibrate(measurements, DEFAULT_SETTINGS, false, 'Apple iPhone 15 Pro')
+
+        expect(compensated.settings.brightness).not.toEqual(uncompensated.settings.brightness)
+    })
+
+    it('uses the documented Samsung green-bias multiplier', () => {
+        expect(compensatePhoneMeasurement({ r: 200, g: 200, b: 200 }, 'Samsung Galaxy S24')).toEqual({
+            r: 202,
+            g: 195,
+            b: 201,
+        })
     })
 })

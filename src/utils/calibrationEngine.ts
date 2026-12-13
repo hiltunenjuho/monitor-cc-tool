@@ -1,5 +1,6 @@
 import { patches } from '../data/patches'
 import type { CalibrationResult, Channel, Measurements, Patch, RGB, SliderGroup, SliderSettings } from '../types/calibration'
+import { compensateMeasurements } from './phoneProfiles'
 
 export const DEFAULT_SETTINGS: SliderSettings = {
     brightness: { r: 38, g: 38, b: 38 },
@@ -20,7 +21,9 @@ export function calibrate(
     measurements: Measurements,
     current: SliderSettings = DEFAULT_SETTINGS,
     brightnessBoost = false,
+    phoneProfile?: string,
 ): CalibrationResult {
+    const compensatedMeasurements = compensateMeasurements(measurements, phoneProfile)
     const settings = copySettings(current)
     const issues: string[] = []
     let clipping = false
@@ -30,7 +33,7 @@ export function calibrate(
     const DEADZONE = 0.022
 
     const balance = (ids: string[], group: SliderGroup, baseGain: number, label: string) => {
-        const samples = ids.flatMap((id) => (measurements[id] ? [measurements[id]] : []))
+        const samples = ids.flatMap((id) => (compensatedMeasurements[id] ? [compensatedMeasurements[id]] : []))
         if (!samples.length) return
 
         const correction = { r: 0, g: 0, b: 0 }
@@ -61,8 +64,8 @@ export function calibrate(
     balance(['light-gray', 'white'], 'contrast', 22, 'highlights')
 
     // Check tonal curve separation between dark-gray (64) and mid-gray (128)
-    const midGray = measurements['mid-gray']
-    const darkGray = measurements['dark-gray']
+    const midGray = compensatedMeasurements['mid-gray']
+    const darkGray = compensatedMeasurements['dark-gray']
     if (midGray && darkGray) {
         channels.forEach((channel) => {
             if (midGray[channel] <= 0) return
@@ -78,8 +81,8 @@ export function calibrate(
     }
 
     // Highlight clipping check (accounting for smartphone auto-exposure compression)
-    const white = measurements.white
-    const nearWhite = measurements['near-white']
+    const white = compensatedMeasurements.white
+    const nearWhite = compensatedMeasurements['near-white']
     if (white && nearWhite) {
         const whiteLuma = luma(white)
         const separation = whiteLuma > 0 ? 1 - luma(nearWhite) / whiteLuma : 0
@@ -103,7 +106,7 @@ export function calibrate(
     }
     let severeBleed = false
     Object.entries(activeChannels).forEach(([id, active]) => {
-        const sample = measurements[id]
+        const sample = compensatedMeasurements[id]
         if (!sample) return
 
         const activeLevel = average(active.map((channel) => sample[channel]))
@@ -132,8 +135,8 @@ export function calibrate(
     }
 
     // Shadow crush guard (near-black 16 vs pure black 0)
-    const nearBlack = measurements['near-black']
-    const black = measurements.black
+    const nearBlack = compensatedMeasurements['near-black']
+    const black = compensatedMeasurements.black
     if (nearBlack && black) {
         const delta = luma(nearBlack) - luma(black)
         if (delta < 1.5) {

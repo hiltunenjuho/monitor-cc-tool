@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
     ArrowLeft,
     Check,
@@ -12,15 +12,24 @@ import {
 import { patches } from './data/patches'
 import type { CalibrationResult, Channel, Measurements, RGB, SavedProfile, SliderSettings } from './types/calibration'
 import { buildDynamicPatchQueue, calibrate, DEFAULT_SETTINGS, neutralDeviation, patchRatioDeviation } from './utils/calibrationEngine'
+import { CameraPairingCard, createRoomId, LiveCameraPreview, useDesktopPhoneCamera } from './components/WirelessCamera'
 
 type Phase = 'setup' | 'measurement' | 'settings' | 'satisfaction' | 'final'
 type PassMode = 'full' | 'dynamic'
+type InputMode = 'wireless' | 'manual'
 
 const channels: Channel[] = ['r', 'g', 'b']
 const channelNames: Record<Channel, string> = { r: 'Red', g: 'Green', b: 'Blue' }
 const channelClass: Record<Channel, string> = { r: 'bg-red-500', g: 'bg-emerald-500', b: 'bg-blue-500' }
 const storageKey = 'display-color-calibration-profiles'
 const emptyInput = { r: '', g: '', b: '' }
+const phonePresets = [
+    'Apple iPhone (Pro/Standard)',
+    'Samsung Galaxy S/A Series',
+    'Google Pixel',
+    'OnePlus / Xiaomi / Motorola',
+    'Generic / Other',
+]
 const checklistItems = [
     'Make the room dark by turning off all nearby lights.',
     'Disable Windows Night Light and other display effects.',
@@ -121,6 +130,12 @@ export default function App() {
     const [previousSettings, setPreviousSettings] = useState<SliderSettings>(cloneSettings(DEFAULT_SETTINGS))
     const [result, setResult] = useState<CalibrationResult | null>(null)
     const [copied, setCopied] = useState(false)
+    const [inputMode, setInputMode] = useState<InputMode>('wireless')
+    const [phoneModel, setPhoneModel] = useState('')
+    const [roomId] = useState(createRoomId)
+    const [liveRgb, setLiveRgb] = useState<RGB>({ r: 0, g: 0, b: 0 })
+    const captureActionRef = useRef<() => void>(() => undefined)
+    const camera = useDesktopPhoneCamera(inputMode === 'wireless', roomId)
 
     const patch = activePatches[patchIndex] ?? patches[0]
     const dynamicChecklistItems = useMemo(() => {
@@ -135,16 +150,20 @@ export default function App() {
         g: Math.max(0, Math.min(255, Number(input.g) || 0)),
         b: Math.max(0, Math.min(255, Number(input.b) || 0)),
     }
+    const comparisonRgb = inputMode === 'wireless' ? liveRgb : measuredRgb
+    const hasComparisonReading = inputMode === 'wireless'
+        ? Boolean(camera.stream)
+        : channels.every((channel) => input[channel] !== '')
     const ratioScore = useMemo(() => {
         const target = patch.target
         const targetMean = (target.r + target.g + target.b) / 3 || 1
-        const measuredMean = (measuredRgb.r + measuredRgb.g + measuredRgb.b) / 3 || 1
+        const measuredMean = (comparisonRgb.r + comparisonRgb.g + comparisonRgb.b) / 3 || 1
         return Math.max(...channels.map((channel) => {
             const targetRatio = target[channel] / targetMean
-            const measuredRatio = measuredRgb[channel] / measuredMean
+            const measuredRatio = comparisonRgb[channel] / measuredMean
             return Math.abs(measuredRatio - targetRatio) * 100
         }))
-    }, [input, patch])
+    }, [comparisonRgb, patch])
 
     const canvasColor = phase === 'measurement'
         ? `rgb(${patch.target.r}, ${patch.target.g}, ${patch.target.b})`
@@ -162,15 +181,16 @@ export default function App() {
         setPhase('measurement')
     }
 
-    function submitMeasurement() {
-        if (channels.some((channel) => input[channel] === '')) return
-        const updated = { ...measurements, [patch.id]: measuredRgb }
+    function submitMeasurement(captured?: RGB) {
+        if (!captured && channels.some((channel) => input[channel] === '')) return
+        const reading = captured ?? measuredRgb
+        const updated = { ...measurements, [patch.id]: reading }
         setMeasurements(updated)
 
         if (mode === 'dynamic') {
-            if (patchRatioDeviation(patch.target, measuredRgb) > 0.045) {
+            if (patchRatioDeviation(patch.target, reading) > 0.045) {
                 const oldSettings = cloneSettings(settings)
-                const immediate = calibrate(updated, settings, false)
+                const immediate = calibrate(updated, settings, false, phoneModel)
                 if (immediate.changed.length > 0) {
                     setPreviousSettings(oldSettings)
                     setResult(immediate)
@@ -188,7 +208,7 @@ export default function App() {
             }
 
             const oldSettings = cloneSettings(settings)
-            const next = calibrate(updated, settings, false)
+            const next = calibrate(updated, settings, false, phoneModel)
             setPreviousSettings(oldSettings)
             setResult(next)
             setSettings(next.settings)
@@ -203,7 +223,7 @@ export default function App() {
         }
 
         const oldSettings = cloneSettings(settings)
-        const next = calibrate(updated, settings, boost)
+        const next = calibrate(updated, settings, boost, phoneModel)
         setPreviousSettings(oldSettings)
         setResult(next)
         setSettings(next.settings)
@@ -220,6 +240,7 @@ export default function App() {
 
     function loadProfile(profile: SavedProfile) {
         setMonitorName(profile.name)
+        setPhoneModel(profile.phoneModel ?? '')
         setLoadedProfileName(profile.name)
         setChecked(checklistItems.map(() => false))
         setSettings(cloneSettings(profile.settings))
@@ -247,7 +268,7 @@ export default function App() {
 
     function increaseBrightness() {
         const oldSettings = cloneSettings(settings)
-        const next = calibrate(measurements, settings, true)
+        const next = calibrate(measurements, settings, true, phoneModel)
         setPreviousSettings(oldSettings)
         setSettings(next.settings)
         setResult(next)
@@ -259,6 +280,7 @@ export default function App() {
             name: monitorName.trim() || `Monitor ${profiles.length + 1}`,
             savedAt: new Date().toISOString(),
             settings,
+            phoneModel: phoneModel.trim() || undefined,
         }
         const nextProfiles = [...profiles.filter((item) => item.name !== profile.name), profile]
         localStorage.setItem(storageKey, JSON.stringify(nextProfiles))
@@ -281,6 +303,8 @@ export default function App() {
     function reset() {
         setPhase('setup')
         setMonitorName('')
+        setPhoneModel('')
+        setInputMode('wireless')
         setBoost(false)
         setChecked(checklistItems.map(() => false))
         setLoadedProfileName(null)
@@ -295,6 +319,28 @@ export default function App() {
         setPreviousSettings(cloneSettings(DEFAULT_SETTINGS))
         setResult(null)
     }
+
+    function captureWirelessReading() {
+        if (!camera.stream || camera.status !== 'Phone Camera Connected') return
+        const reading = { ...liveRgb }
+        setInput({ r: String(reading.r), g: String(reading.g), b: String(reading.b) })
+        submitMeasurement(reading)
+    }
+
+    captureActionRef.current = captureWirelessReading
+
+    useEffect(() => {
+        if (phase !== 'measurement' || inputMode !== 'wireless') return
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.code !== 'Space' || event.repeat) return
+            const target = event.target as HTMLElement | null
+            if (target?.matches('input, textarea, select, button, a, [role="button"]') || target?.isContentEditable) return
+            event.preventDefault()
+            captureActionRef.current()
+        }
+        window.addEventListener('keydown', handleKeyDown)
+        return () => window.removeEventListener('keydown', handleKeyDown)
+    }, [phase, inputMode])
 
     return (
         <main className="relative h-screen w-screen overflow-hidden text-white" style={{ backgroundColor: canvasColor }}>
@@ -322,6 +368,32 @@ export default function App() {
                                 </select>
                             )}
                         </section>
+
+                        <section>
+                            <p className="field-label">Measurement input mode</p>
+                            <div className="grid grid-cols-2 bg-white/[0.05] p-1">
+                                <button type="button" className={`segment px-2 ${inputMode === 'wireless' ? 'bg-white text-black' : 'text-white/50'}`} onClick={() => setInputMode('wireless')}>Wireless Phone Camera (QR)</button>
+                                <button type="button" className={`segment px-2 ${inputMode === 'manual' ? 'bg-white text-black' : 'text-white/50'}`} onClick={() => setInputMode('manual')}>Manual RGB Entry</button>
+                            </div>
+                        </section>
+
+                        <section>
+                            <label className="field-label" htmlFor="phone-model">Phone brand & model <span className="text-white/30">Optional, used for sensor compensation</span></label>
+                            <select className="field mb-2" value="" onChange={(event) => event.target.value && setPhoneModel(event.target.value)} aria-label="Phone model quick presets">
+                                <option value="">Choose a phone preset</option>
+                                {phonePresets.map((preset) => <option key={preset} value={preset}>{preset}</option>)}
+                            </select>
+                            <input id="phone-model" className="field" value={phoneModel} onChange={(event) => setPhoneModel(event.target.value)} placeholder="e.g. Apple iPhone 15 Pro" />
+                        </section>
+
+                        {inputMode === 'wireless' && (
+                            <div className="space-y-3">
+                                <CameraPairingCard roomId={roomId} status={camera.status} />
+                                {window.location.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(window.location.hostname) && (
+                                    <p className="border border-amber-300/25 bg-amber-300/[0.07] px-3 py-2 text-[11px] leading-relaxed text-amber-100/80">Mobile browsers need HTTPS to open the rear camera. Use the live GitHub Pages URL when pairing over your local network.</p>
+                                )}
+                            </div>
+                        )}
 
                         <section>
                             <div className="mb-3 flex items-end justify-between">
@@ -377,17 +449,35 @@ export default function App() {
                         <section>
                             <p className="text-[10px] uppercase text-white/40">Target patch</p>
                             <h2 className="mt-1 text-xl font-semibold">{patch.name}</h2>
-                            <p className="mt-1 text-xs leading-relaxed text-white/45">Point the phone meter at the clear center/right area, then enter its three readings.</p>
+                            <p className="mt-1 text-xs leading-relaxed text-white/45">{inputMode === 'wireless' ? 'Center the phone reticle on the solid patch, then capture the live average when ready.' : 'Point the phone meter at the clear center area, then enter its three readings.'}</p>
                         </section>
                         <TargetChannels target={patch.target} />
+
+                        {inputMode === 'wireless' && (
+                            <section className="space-y-3 border-y border-white/10 py-4">
+                                <div className="flex items-center justify-between">
+                                    <p className="eyebrow">Phone camera feed</p>
+                                    <span className={`font-mono text-[10px] ${camera.status === 'Phone Camera Connected' ? 'text-lime-300' : 'text-white/40'}`}>{camera.status}</span>
+                                </div>
+                                <LiveCameraPreview stream={camera.stream} onSample={setLiveRgb} />
+                                <div className="grid grid-cols-3 gap-2">
+                                    {channels.map((channel) => (
+                                        <div key={channel} className="border border-white/10 bg-white/[0.03] px-2 py-2 text-center">
+                                            <span className="block text-[9px] font-semibold uppercase text-white/35">{channelNames[channel]}</span>
+                                            <span className="mt-1 block font-mono text-base font-semibold text-white">{camera.stream ? liveRgb[channel] : '--'}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </section>
+                        )}
 
                         <section className="border-y border-white/10 py-4">
                             <div className="mb-2 flex justify-between text-[10px] uppercase text-white/40">
                                 <span>Live ratio comparison</span>
-                                <span className="font-mono">{ratioScore.toFixed(1)}% deviation</span>
+                                <span className="font-mono">{hasComparisonReading ? `${ratioScore.toFixed(1)}% deviation` : 'Waiting for reading'}</span>
                             </div>
                             <div className="h-2 overflow-hidden bg-white/10">
-                                <div className={`h-full ${ratioScore < 3 ? 'bg-lime-300' : ratioScore < 8 ? 'bg-amber-400' : 'bg-red-400'}`} style={{ width: `${Math.max(2, 100 - Math.min(100, ratioScore * 4))}%` }} />
+                                <div className={`h-full ${ratioScore < 3 ? 'bg-lime-300' : ratioScore < 8 ? 'bg-amber-400' : 'bg-red-400'}`} style={{ width: hasComparisonReading ? `${Math.max(2, 100 - Math.min(100, ratioScore * 4))}%` : '0%' }} />
                             </div>
                         </section>
 
@@ -397,7 +487,7 @@ export default function App() {
                                     <label key={channel}>
                                         <span className="mb-1 block text-[10px] font-semibold uppercase text-white/45">{channelNames[channel]}</span>
                                         <input
-                                            autoFocus={channel === 'r'}
+                                            autoFocus={inputMode === 'manual' && channel === 'r'}
                                             onFocus={(event) => event.target.select()}
                                             className="measurement-field"
                                             type="number"
@@ -411,10 +501,13 @@ export default function App() {
                                     </label>
                                 ))}
                             </div>
-                            <p className="text-[10px] text-white/30">Enter 0-255. Press Enter to submit and advance.</p>
+                            <p className="text-[10px] text-white/30">Enter 0-255 manually, inspect a captured value, or press Enter to submit an edited reading.</p>
+                            {inputMode === 'wireless' && (
+                                <button type="button" className="primary-button w-full" onClick={captureWirelessReading} disabled={!camera.stream || camera.status !== 'Phone Camera Connected'}>Capture Reading (Space)</button>
+                            )}
                             <div className="flex gap-2">
                                 <button type="button" className="secondary-button px-3" onClick={backMeasurement} disabled={patchIndex === 0}><ArrowLeft size={16} /> Back</button>
-                                <button type="submit" className="primary-button flex-1" disabled={channels.some((channel) => input[channel] === '')}>Submit reading</button>
+                                <button type="submit" className={inputMode === 'wireless' ? 'secondary-button flex-1 justify-center' : 'primary-button flex-1'} disabled={channels.some((channel) => input[channel] === '')}>{inputMode === 'wireless' ? 'Submit edited reading' : 'Submit reading'}</button>
                             </div>
                         </form>
                     </div>
