@@ -261,7 +261,18 @@ export default function App() {
                                     <p className="eyebrow">Before measuring</p>
                                     <h2 className="text-sm font-semibold">Setup checklist</h2>
                                 </div>
-                                <span className="font-mono text-[11px] text-white/40">{checked.filter(Boolean).length}/{checked.length}</span>
+                                <div className="flex items-center gap-3">
+                                    {!isComplete && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setChecked(checklistItems.map(() => true))}
+                                            className="text-[11px] font-semibold underline underline-offset-2 text-lime-300/80 transition hover:text-lime-300"
+                                        >
+                                            Check all
+                                        </button>
+                                    )}
+                                    <span className="font-mono text-[11px] text-white/40">{checked.filter(Boolean).length}/{checked.length}</span>
+                                </div>
                             </div>
                             <div className="space-y-1.5">
                                 {checklistItems.map((item, index) => (
@@ -276,11 +287,12 @@ export default function App() {
 
                         <section>
                             <p className="field-label">Boost overall screen brightness? <span className="block normal-case text-white/35">Useful for dim laptop displays.</span></p>
-                            <div className="grid grid-cols-2 bg-white/[0.05] p-1">
+                            <div className="grid grid-cols-2 bg-white/[0.05] p-1 my-1">
                                 {[false, true].map((value) => (
                                     <button key={String(value)} className={`segment ${boost === value ? 'bg-white text-black' : 'text-white/50'}`} onClick={() => setBoost(value)}>{value ? 'Yes' : 'No'}</button>
                                 ))}
                             </div>
+                            <p className="field-label"><span className="block normal-case text-white/35">If your display is already bright enough, select "No" for best contrast and color accuracy.</span></p>
                         </section>
 
                         <button className="primary-button w-full" disabled={!isComplete} onClick={() => beginPass('full')}>
