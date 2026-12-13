@@ -313,13 +313,14 @@ export default function App() {
                             </div>
                         </section>
 
-                        <form onSubmit={(event) => { event.preventDefault(); submitMeasurement() }} className="space-y-4">
+                        <form key={patch.id} onSubmit={(event) => { event.preventDefault(); submitMeasurement() }} className="space-y-4">
                             <div className="grid grid-cols-3 gap-2">
                                 {channels.map((channel) => (
                                     <label key={channel}>
                                         <span className="mb-1 block text-[10px] font-semibold uppercase text-white/45">{channelNames[channel]}</span>
                                         <input
                                             autoFocus={channel === 'r'}
+                                            onFocus={(event) => event.target.select()}
                                             className="measurement-field"
                                             type="number"
                                             inputMode="numeric"
