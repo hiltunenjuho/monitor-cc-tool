@@ -10,12 +10,24 @@ export const DEFAULT_SETTINGS: SliderSettings = {
 const channels: Channel[] = ['r', 'g', 'b']
 const clamp = (value: number) => Math.max(0, Math.min(100, Math.round(value)))
 const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length)
-const luma = (rgb: { r: number; g: number; b: number }) => 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
+const luma = (rgb: RGB) => 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
 
 const copySettings = (settings: SliderSettings): SliderSettings => ({
     brightness: { ...settings.brightness },
     contrast: { ...settings.contrast },
 })
+
+const stepSize = (error: number, group: SliderGroup): number => {
+    if (error <= 0.025) return 0
+    if (group === 'brightness') {
+        if (error <= 0.05) return error < 0.038 ? 1 : 2
+        if (error <= 0.12) return 4 + Math.round(((error - 0.05) / 0.07) * 3)
+        return Math.min(18, 8 + Math.round(((error - 0.12) / 0.2) * 10))
+    }
+    if (error <= 0.05) return 1
+    if (error <= 0.12) return 2 + Math.round((error - 0.05) / 0.07)
+    return Math.min(6, 3 + Math.round(((error - 0.12) / 0.2) * 3))
+}
 
 export function calibrate(
     measurements: Measurements,
@@ -27,140 +39,109 @@ export function calibrate(
     const settings = copySettings(current)
     const issues: string[] = []
     let clipping = false
-    let crushing = false
+    const crushing = false
 
-    // Ignore minor camera sensor noise (<= 2.2% channel deviation)
-    const DEADZONE = 0.022
-
-    const balance = (ids: string[], group: SliderGroup, baseGain: number, label: string) => {
+    const balanceNeutralPatches = (ids: string[], group: SliderGroup, label: string) => {
         const samples = ids.flatMap((id) => (compensatedMeasurements[id] ? [compensatedMeasurements[id]] : []))
         if (!samples.length) return
 
-        const correction = { r: 0, g: 0, b: 0 }
-        samples.forEach((sample) => {
-            const mean = average(channels.map((channel) => sample[channel]))
-            if (mean <= 0) return
-            channels.forEach((channel) => {
-                const relError = (mean - sample[channel]) / mean
-                const absErr = Math.abs(relError)
-                if (absErr > DEADZONE) {
-                    const multiplier = absErr > 0.15 ? 1.55 : absErr > 0.08 ? 1.25 : 0.85
-                    correction[channel] += Math.max(-14, Math.min(14, relError * baseGain * multiplier))
-                }
-            })
-        })
+        const relativeErrors = Object.fromEntries(channels.map((channel) => [
+            channel,
+            average(samples.map((sample) => {
+                const mean = average(channels.map((candidate) => sample[candidate]))
+                return mean > 0 ? (mean - sample[channel]) / mean : 0
+            })),
+        ])) as RGB
+        const signedSteps = Object.fromEntries(channels.map((channel) => [
+            channel,
+            Math.sign(relativeErrors[channel]) * stepSize(Math.abs(relativeErrors[channel]), group),
+        ])) as RGB
+        const upwardShift = Math.min(...channels.map((channel) => signedSteps[channel]))
 
         channels.forEach((channel) => {
-            const delta = Math.round(correction[channel] / samples.length)
-            if (delta !== 0) {
-                settings[group][channel] = clamp(settings[group][channel] + delta)
-                const dir = delta > 0 ? 'low' : 'elevated'
-                issues.push(`${channel.toUpperCase()} channel ${dir} in ${label}; ${group} adjusted by ${delta > 0 ? `+${delta}` : delta}.`)
-            }
+            const delta = Math.max(0, Math.round(signedSteps[channel] - upwardShift))
+            if (delta === 0 || settings[group][channel] >= 100) return
+
+            settings[group][channel] = clamp(settings[group][channel] + delta)
+            issues.push(`${channel.toUpperCase()} channel is weak in ${label}; ${group} lifted by +${delta}.`)
         })
     }
 
-    balance(['dark-gray', 'mid-gray'], 'brightness', 24, 'shadows/midtones')
-    balance(['light-gray', 'white'], 'contrast', 22, 'highlights')
+    balanceNeutralPatches(['mid-gray'], 'brightness', '50% neutral gray')
+    balanceNeutralPatches(['light-gray', 'white'], 'contrast', 'highlights')
 
-    // Check tonal curve separation between dark-gray (64) and mid-gray (128)
-    const midGray = compensatedMeasurements['mid-gray']
-    const darkGray = compensatedMeasurements['dark-gray']
-    if (midGray && darkGray) {
-        channels.forEach((channel) => {
-            if (midGray[channel] <= 0) return
-            const tonalRatio = darkGray[channel] / midGray[channel]
-            if (tonalRatio < 0.22) {
-                settings.brightness[channel] = clamp(settings.brightness[channel] + 1)
-                issues.push(`${channel.toUpperCase()} low-tone separation is compressed. Brightness lifted by +1.`)
-            } else if (tonalRatio > 0.78) {
-                settings.brightness[channel] = clamp(settings.brightness[channel] - 1)
-                issues.push(`${channel.toUpperCase()} low-tone separation is washed out. Brightness lowered by -1.`)
-            }
-        })
-    }
-
-    // Highlight clipping check (accounting for smartphone auto-exposure compression)
     const white = compensatedMeasurements.white
     const nearWhite = compensatedMeasurements['near-white']
-    if (white && nearWhite) {
+    const averageContrast = average(channels.map((channel) => current.contrast[channel]))
+    if (white && nearWhite && averageContrast > 25) {
         const whiteLuma = luma(white)
-        const separation = whiteLuma > 0 ? 1 - luma(nearWhite) / whiteLuma : 0
-        if (separation < 0.012) {
+        const separation = whiteLuma > 0 ? 1 - luma(nearWhite) / whiteLuma : 1
+        if (separation < 0.015) {
             clipping = true
-            issues.push('Highlight clipping detected between near-white and white. Contrast reduced to preserve highlight detail.')
+            issues.push('Highlight clipping detected between near-white and white. Contrast reduced by 2 to preserve detail.')
             channels.forEach((channel) => {
                 settings.contrast[channel] = clamp(settings.contrast[channel] - 2)
             })
         }
     }
 
-    // Primary & secondary channel crosstalk guard (per-channel bleed correction)
-    const activeChannels: Record<string, Channel[]> = {
-        red: ['r'],
-        green: ['g'],
-        blue: ['b'],
-        cyan: ['g', 'b'],
-        magenta: ['r', 'b'],
-        yellow: ['r', 'g'],
-    }
-    let severeBleed = false
-    Object.entries(activeChannels).forEach(([id, active]) => {
-        const sample = compensatedMeasurements[id]
+    const primaryChannels: Record<string, Channel> = { red: 'r', green: 'g', blue: 'b' }
+    const bleedEvents: Array<{ patchId: string; dominant: Channel; ratio: number; lift: number; trim: number }> = []
+    Object.entries(primaryChannels).forEach(([patchId, activeChannel]) => {
+        const sample = compensatedMeasurements[patchId]
         if (!sample) return
 
-        const activeLevel = average(active.map((channel) => sample[channel]))
+        const activeLevel = sample[activeChannel]
         if (activeLevel <= 0) return
 
         channels.forEach((channel) => {
-            if (active.includes(channel)) return
-
+            if (channel === activeChannel) return
             const bleedRatio = sample[channel] / activeLevel
-            if (bleedRatio <= 0.22) return
+            if (bleedRatio <= 0.15) return
 
-            severeBleed = true
-            const drop = Math.max(1, Math.min(8, Math.round((bleedRatio - 0.18) * 22)))
-            settings.contrast[channel] = clamp(settings.contrast[channel] - drop)
-            issues.push(`${channel.toUpperCase()} bleed on ${id} is ${Math.round(bleedRatio * 100)}%. Contrast reduced by ${drop}.`)
-
-            if (settings.contrast[channel] <= 3) {
-                const brightnessDrop = Math.max(1, Math.round(drop / 2))
-                settings.brightness[channel] = clamp(settings.brightness[channel] - brightnessDrop)
-                issues.push(`${channel.toUpperCase()} contrast is already low; brightness reduced by ${brightnessDrop}.`)
-            }
+            bleedEvents.push({
+                patchId,
+                dominant: channel,
+                ratio: bleedRatio,
+                lift: Math.min(14, 6 + Math.round(((Math.min(bleedRatio, 0.55) - 0.15) / 0.4) * 8)),
+                trim: Math.min(5, 2 + Math.round((Math.min(bleedRatio, 0.55) - 0.15) * 10)),
+            })
         })
     })
-    if (severeBleed) {
-        clipping = true
-    }
 
-    // Shadow crush guard (near-black 16 vs pure black 0)
-    const nearBlack = compensatedMeasurements['near-black']
-    const black = compensatedMeasurements.black
-    if (nearBlack && black) {
-        const delta = luma(nearBlack) - luma(black)
-        if (delta < 1.5) {
-            crushing = true
-            issues.push('Shadow crush detected (near-black indistinguishable from black). Brightness lifted by +2.')
-            channels.forEach((channel) => {
-                settings.brightness[channel] = clamp(settings.brightness[channel] + 2)
-            })
+    channels.forEach((channel) => {
+        const lift = Math.max(0, ...bleedEvents.filter((event) => event.dominant !== channel).map((event) => event.lift))
+        const dominantTrim = Math.max(0, ...bleedEvents.filter((event) => event.dominant === channel).map((event) => event.trim))
+        if (lift > 0) {
+            settings.brightness[channel] = clamp(settings.brightness[channel] + lift)
+            issues.push(`${channel.toUpperCase()} brightness lifted by +${lift} to recover from dominant-channel bleed.`)
         }
-    }
 
-    // Optional overall perceived brightness boost
-    if (brightnessBoost) {
-        channels.forEach((channel) => {
-            settings.brightness[channel] = clamp(settings.brightness[channel] + (clipping ? 1 : 3))
-            if (!clipping) {
-                settings.contrast[channel] = clamp(settings.contrast[channel] + 2)
+        if (dominantTrim > 0) {
+            if (settings.contrast[channel] > 4) {
+                settings.contrast[channel] = clamp(settings.contrast[channel] - dominantTrim)
+                issues.push(`${channel.toUpperCase()} contrast trimmed by -${dominantTrim} to control dominant-channel bleed.`)
+            } else {
+                const drop = Math.min(6, 3 + Math.round(dominantTrim / 2))
+                settings.brightness[channel] = clamp(settings.brightness[channel] - drop)
+                issues.push(`${channel.toUpperCase()} contrast is already low; brightness trimmed by ${drop} to control bleed.`)
             }
+        }
+    })
+    bleedEvents.forEach((event) => {
+        issues.push(`${event.dominant.toUpperCase()} bleed on ${event.patchId} is ${Math.round(event.ratio * 100)}%; weaker channels were lifted.`)
+    })
+
+    if (brightnessBoost) {
+        const brightnessStep = clipping ? 4 : 8
+        const contrastStep = clipping ? 0 : 3
+        channels.forEach((channel) => {
+            settings.brightness[channel] = clamp(settings.brightness[channel] + brightnessStep)
+            settings.contrast[channel] = clamp(settings.contrast[channel] + contrastStep)
         })
-        issues.push(
-            clipping
-                ? 'Brightness boost was limited to +1 brightness step to avoid highlight clipping.'
-                : 'Balanced brightness and contrast boost applied while preserving highlight headroom.',
-        )
+        issues.push(clipping
+            ? 'Brightness boost applied with +4 brightness and no contrast increase to protect highlights.'
+            : 'Brightness boost applied with +8 brightness and +3 contrast across all channels.')
     }
 
     const changed: string[] = []
@@ -188,20 +169,22 @@ export function patchRatioDeviation(target: RGB, measured: RGB): number {
 }
 
 export function buildDynamicPatchQueue(measurements: Measurements): Patch[] {
-    const requiredIds = new Set(['white', 'mid-gray', 'dark-gray'])
+    const requiredIds = ['white', 'near-white', 'light-gray', 'mid-gray']
+    const required = requiredIds.flatMap((id) => {
+        const patch = patches.find((candidate) => candidate.id === id)
+        return patch ? [patch] : []
+    })
     const scored = patches
         .map((patch, index) => ({ patch, index, deviation: measurements[patch.id] ? patchRatioDeviation(patch.target, measurements[patch.id]) : 0 }))
-        .filter(({ patch, deviation }) => patch.id !== 'black' && !requiredIds.has(patch.id) && deviation > 0.04)
+        .filter(({ patch, deviation }) => (patch.category === 'primary' || patch.category === 'secondary') && deviation > 0.04)
         .sort((a, b) => b.deviation - a.deviation || a.index - b.index)
-        .slice(0, 4)
+        .slice(0, 3)
+        .map(({ patch }) => patch)
 
-    const selectedIds = new Set(scored.map(({ patch }) => patch.id))
-    const extras = patches.filter((patch) => selectedIds.has(patch.id))
-
-    return [...patches.filter((patch) => requiredIds.has(patch.id)), ...extras]
+    return [...required, ...scored]
 }
 
-export function neutralDeviation(measured: { r: number; g: number; b: number }) {
+export function neutralDeviation(measured: RGB) {
     const mean = average(channels.map((channel) => measured[channel]))
     return mean === 0 ? 0 : Math.max(...channels.map((channel) => Math.abs(measured[channel] - mean) / mean))
 }

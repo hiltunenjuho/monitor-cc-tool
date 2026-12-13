@@ -36,7 +36,7 @@ const checklistItems = [
     'Set physical monitor brightness to 100% and use Standard or sRGB mode.',
     'Verify Windows Color Management uses the default sRGB IEC61966-2.1 profile.',
     'Reset IGCC to Brightness 38/38/38 and Contrast 17/17/17.',
-    'Hold the phone about 50 cm away, perpendicular to the screen, with no white-reference lock.',
+    'Hold the phone about 50 cm away, perpendicular to the screen, framing all 9 bright and midtone patches clearly; no black or shadow patches are used.',
 ]
 
 function loadProfiles(): SavedProfile[] {
@@ -164,6 +164,9 @@ export default function App() {
             return Math.abs(measuredRatio - targetRatio) * 100
         }))
     }, [comparisonRgb, patch])
+    const grayError = Math.max(...['white', 'light-gray', 'mid-gray'].map((id) =>
+        neutralDeviation(measurements[id] ?? { r: 0, g: 0, b: 0 }),
+    ))
 
     const canvasColor = phase === 'measurement'
         ? `rgb(${patch.target.r}, ${patch.target.g}, ${patch.target.b})`
@@ -543,7 +546,7 @@ export default function App() {
                             <p className="mt-2 text-xs leading-relaxed text-white/50">The dynamic pass has checked tonal separation, channel balance, and clipping protection.</p>
                         </div>
                         <div className="border border-white/10 bg-white/[0.03] p-3">
-                            <div className="flex items-center justify-between text-xs"><span className="text-white/45">Current balance deviation</span><span className="font-mono text-lime-300">{neutralDeviation(measurements['mid-gray'] ?? { r: 0, g: 0, b: 0 }) * 100 < 3 ? '< 3%' : `${(neutralDeviation(measurements['mid-gray'] ?? { r: 0, g: 0, b: 0 }) * 100).toFixed(1)}%`}</span></div>
+                            <div className="flex items-center justify-between text-xs"><span className="text-white/45">Current balance deviation</span><span className="font-mono text-lime-300">{grayError * 100 < 3 ? '< 3%' : `${(grayError * 100).toFixed(1)}%`}</span></div>
                         </div>
                         <p className="text-sm font-medium">Are you satisfied with the overall screen brightness?</p>
                         <div className="grid grid-cols-2 gap-2">
