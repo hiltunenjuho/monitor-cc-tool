@@ -1,0 +1,11 @@
+node_modules
+codebase_dump.md
+dist
+build
+.vscode
+*.log
+*.tsbuildinfo
+.env
+.env*
+vite.config.js
+vite.config.d.ts

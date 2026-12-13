@@ -1,0 +1,161 @@
+import type { CalibrationResult, Channel, Measurements, SliderGroup, SliderSettings } from '../types/calibration'
+
+export const DEFAULT_SETTINGS: SliderSettings = {
+    brightness: { r: 38, g: 38, b: 38 },
+    contrast: { r: 17, g: 17, b: 17 },
+}
+
+const channels: Channel[] = ['r', 'g', 'b']
+const clamp = (value: number) => Math.max(0, Math.min(100, Math.round(value)))
+const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length)
+const luma = (rgb: { r: number; g: number; b: number }) => 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
+
+const copySettings = (settings: SliderSettings): SliderSettings => ({
+    brightness: { ...settings.brightness },
+    contrast: { ...settings.contrast },
+})
+
+export function calibrate(
+    measurements: Measurements,
+    current: SliderSettings = DEFAULT_SETTINGS,
+    brightnessBoost = false,
+): CalibrationResult {
+    const settings = copySettings(current)
+    const issues: string[] = []
+    let clipping = false
+    let crushing = false
+
+    // Ignore minor camera sensor noise (< 2.5% channel deviation)
+    const DEADZONE = 0.025
+
+    const balance = (ids: string[], group: SliderGroup, strength: number, label: string) => {
+        const samples = ids.flatMap((id) => (measurements[id] ? [measurements[id]] : []))
+        if (!samples.length) return
+
+        const correction = { r: 0, g: 0, b: 0 }
+        samples.forEach((sample) => {
+            const mean = average(channels.map((channel) => sample[channel]))
+            if (mean <= 0) return
+            channels.forEach((channel) => {
+                const relError = (mean - sample[channel]) / mean
+                if (Math.abs(relError) > DEADZONE) {
+                    correction[channel] += relError * strength
+                }
+            })
+        })
+
+        channels.forEach((channel) => {
+            const delta = Math.round(correction[channel] / samples.length)
+            if (delta !== 0) {
+                settings[group][channel] = clamp(settings[group][channel] + delta)
+                const dir = delta > 0 ? 'low' : 'elevated'
+                issues.push(`${channel.toUpperCase()} channel ${dir} in ${label}; ${group} adjusted by ${delta > 0 ? `+${delta}` : delta}.`)
+            }
+        })
+    }
+
+    balance(['dark-gray', 'mid-gray'], 'brightness', 14, 'shadows/midtones')
+    balance(['light-gray', 'white'], 'contrast', 12, 'highlights')
+
+    // Check tonal curve separation between dark-gray (64) and mid-gray (128)
+    const midGray = measurements['mid-gray']
+    const darkGray = measurements['dark-gray']
+    if (midGray && darkGray) {
+        channels.forEach((channel) => {
+            if (midGray[channel] <= 0) return
+            const tonalRatio = darkGray[channel] / midGray[channel]
+            if (tonalRatio < 0.22) {
+                settings.brightness[channel] = clamp(settings.brightness[channel] + 1)
+                issues.push(`${channel.toUpperCase()} low-tone separation is compressed. Brightness lifted by +1.`)
+            } else if (tonalRatio > 0.78) {
+                settings.brightness[channel] = clamp(settings.brightness[channel] - 1)
+                issues.push(`${channel.toUpperCase()} low-tone separation is washed out. Brightness lowered by -1.`)
+            }
+        })
+    }
+
+    // Highlight clipping check (accounting for smartphone auto-exposure compression)
+    const white = measurements.white
+    const nearWhite = measurements['near-white']
+    if (white && nearWhite) {
+        const whiteLuma = luma(white)
+        const separation = whiteLuma > 0 ? 1 - luma(nearWhite) / whiteLuma : 0
+        if (separation < 0.012) {
+            clipping = true
+            issues.push('Highlight clipping detected between near-white and white. Contrast reduced to preserve highlight detail.')
+            channels.forEach((channel) => {
+                settings.contrast[channel] = clamp(settings.contrast[channel] - 2)
+            })
+        }
+    }
+
+    // Primary & secondary channel crosstalk guard (relaxed for real smartphone sensor bleed)
+    const activeChannels: Record<string, Channel[]> = {
+        red: ['r'],
+        green: ['g'],
+        blue: ['b'],
+        cyan: ['g', 'b'],
+        magenta: ['r', 'b'],
+        yellow: ['r', 'g'],
+    }
+    const severeBleed = Object.entries(activeChannels).some(([id, active]) => {
+        const sample = measurements[id]
+        if (!sample) return false
+        const activeLevel = average(active.map((channel) => sample[channel]))
+        return channels.some((channel) => !active.includes(channel) && sample[channel] > activeLevel * 0.35 + 15)
+    })
+    if (severeBleed) {
+        clipping = true
+        issues.push('Excessive color channel crosstalk/oversaturation detected. Contrast capped to prevent clipping.')
+        channels.forEach((channel) => {
+            settings.contrast[channel] = clamp(Math.min(85, settings.contrast[channel] - 1))
+        })
+    }
+
+    // Shadow crush guard (near-black 16 vs pure black 0)
+    const nearBlack = measurements['near-black']
+    const black = measurements.black
+    if (nearBlack && black) {
+        const delta = luma(nearBlack) - luma(black)
+        if (delta < 1.5) {
+            crushing = true
+            issues.push('Shadow crush detected (near-black indistinguishable from black). Brightness lifted by +2.')
+            channels.forEach((channel) => {
+                settings.brightness[channel] = clamp(settings.brightness[channel] + 2)
+            })
+        }
+    }
+
+    // Optional overall perceived brightness boost
+    if (brightnessBoost) {
+        channels.forEach((channel) => {
+            settings.brightness[channel] = clamp(settings.brightness[channel] + (clipping ? 1 : 3))
+            if (!clipping) {
+                settings.contrast[channel] = clamp(settings.contrast[channel] + 2)
+            }
+        })
+        issues.push(
+            clipping
+                ? 'Brightness boost was limited to +1 brightness step to avoid highlight clipping.'
+                : 'Balanced brightness and contrast boost applied while preserving highlight headroom.',
+        )
+    }
+
+    const changed: string[] = []
+        ; (['brightness', 'contrast'] as SliderGroup[]).forEach((group) => {
+            channels.forEach((channel) => {
+                if (settings[group][channel] !== current[group][channel]) changed.push(`${group}-${channel}`)
+            })
+        })
+
+    if (!issues.length && !changed.length) {
+        issues.push('No correction needed. Measured channels are balanced within tolerance.')
+    }
+
+    return { settings, issues, changed, clipping, crushing }
+}
+
+export function neutralDeviation(measured: { r: number; g: number; b: number }) {
+    const mean = average(channels.map((channel) => measured[channel]))
+    return mean === 0 ? 0 : Math.max(...channels.map((channel) => Math.abs(measured[channel] - mean) / mean))
+}
