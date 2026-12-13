@@ -1,7 +1,9 @@
 {
     "name": "monitor-cc-tool",
+    "description": "React, TypeScript, and Vite web application for calibrating PC displays using a smartphone camera and Intel Graphics Command Center.",
     "private": true,
-    "version": "0.0.0",
+    "version": "0.1.0",
+    "license": "MIT",
     "type": "module",
     "scripts": {
         "dev": "vite",
