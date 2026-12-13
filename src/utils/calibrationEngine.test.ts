@@ -15,8 +15,7 @@ describe('calibrate', () => {
 
     it('corrects an unbalanced gray by damped channel adjustments', () => {
         const result = calibrate({ 'mid-gray': { r: 120, g: 105, b: 90 }, 'dark-gray': { r: 60, g: 52, b: 45 } })
-        expect(result.settings.brightness.g).toBeGreaterThan(result.settings.brightness.r)
-        expect(result.settings.brightness.b).toBeGreaterThan(result.settings.brightness.g)
+        expect(result.settings.brightness).toEqual({ r: 34, g: 38, b: 42 })
     })
 
     it('protects highlight detail when near-white is clipped into white', () => {

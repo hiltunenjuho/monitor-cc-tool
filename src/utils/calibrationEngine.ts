@@ -1,4 +1,5 @@
-import type { CalibrationResult, Channel, Measurements, SliderGroup, SliderSettings } from '../types/calibration'
+import { patches } from '../data/patches'
+import type { CalibrationResult, Channel, Measurements, Patch, RGB, SliderGroup, SliderSettings } from '../types/calibration'
 
 export const DEFAULT_SETTINGS: SliderSettings = {
     brightness: { r: 38, g: 38, b: 38 },
@@ -25,10 +26,10 @@ export function calibrate(
     let clipping = false
     let crushing = false
 
-    // Ignore minor camera sensor noise (< 2.5% channel deviation)
-    const DEADZONE = 0.025
+    // Ignore minor camera sensor noise (<= 2.2% channel deviation)
+    const DEADZONE = 0.022
 
-    const balance = (ids: string[], group: SliderGroup, strength: number, label: string) => {
+    const balance = (ids: string[], group: SliderGroup, baseGain: number, label: string) => {
         const samples = ids.flatMap((id) => (measurements[id] ? [measurements[id]] : []))
         if (!samples.length) return
 
@@ -38,8 +39,10 @@ export function calibrate(
             if (mean <= 0) return
             channels.forEach((channel) => {
                 const relError = (mean - sample[channel]) / mean
-                if (Math.abs(relError) > DEADZONE) {
-                    correction[channel] += relError * strength
+                const absErr = Math.abs(relError)
+                if (absErr > DEADZONE) {
+                    const multiplier = absErr > 0.15 ? 1.55 : absErr > 0.08 ? 1.25 : 0.85
+                    correction[channel] += Math.max(-14, Math.min(14, relError * baseGain * multiplier))
                 }
             })
         })
@@ -54,8 +57,8 @@ export function calibrate(
         })
     }
 
-    balance(['dark-gray', 'mid-gray'], 'brightness', 14, 'shadows/midtones')
-    balance(['light-gray', 'white'], 'contrast', 12, 'highlights')
+    balance(['dark-gray', 'mid-gray'], 'brightness', 24, 'shadows/midtones')
+    balance(['light-gray', 'white'], 'contrast', 22, 'highlights')
 
     // Check tonal curve separation between dark-gray (64) and mid-gray (128)
     const midGray = measurements['mid-gray']
@@ -89,7 +92,7 @@ export function calibrate(
         }
     }
 
-    // Primary & secondary channel crosstalk guard (relaxed for real smartphone sensor bleed)
+    // Primary & secondary channel crosstalk guard (per-channel bleed correction)
     const activeChannels: Record<string, Channel[]> = {
         red: ['r'],
         green: ['g'],
@@ -98,18 +101,34 @@ export function calibrate(
         magenta: ['r', 'b'],
         yellow: ['r', 'g'],
     }
-    const severeBleed = Object.entries(activeChannels).some(([id, active]) => {
+    let severeBleed = false
+    Object.entries(activeChannels).forEach(([id, active]) => {
         const sample = measurements[id]
-        if (!sample) return false
+        if (!sample) return
+
         const activeLevel = average(active.map((channel) => sample[channel]))
-        return channels.some((channel) => !active.includes(channel) && sample[channel] > activeLevel * 0.35 + 15)
+        if (activeLevel <= 0) return
+
+        channels.forEach((channel) => {
+            if (active.includes(channel)) return
+
+            const bleedRatio = sample[channel] / activeLevel
+            if (bleedRatio <= 0.22) return
+
+            severeBleed = true
+            const drop = Math.max(1, Math.min(8, Math.round((bleedRatio - 0.18) * 22)))
+            settings.contrast[channel] = clamp(settings.contrast[channel] - drop)
+            issues.push(`${channel.toUpperCase()} bleed on ${id} is ${Math.round(bleedRatio * 100)}%. Contrast reduced by ${drop}.`)
+
+            if (settings.contrast[channel] <= 3) {
+                const brightnessDrop = Math.max(1, Math.round(drop / 2))
+                settings.brightness[channel] = clamp(settings.brightness[channel] - brightnessDrop)
+                issues.push(`${channel.toUpperCase()} contrast is already low; brightness reduced by ${brightnessDrop}.`)
+            }
+        })
     })
     if (severeBleed) {
         clipping = true
-        issues.push('Excessive color channel crosstalk/oversaturation detected. Contrast capped to prevent clipping.')
-        channels.forEach((channel) => {
-            settings.contrast[channel] = clamp(Math.min(85, settings.contrast[channel] - 1))
-        })
     }
 
     // Shadow crush guard (near-black 16 vs pure black 0)
@@ -153,6 +172,30 @@ export function calibrate(
     }
 
     return { settings, issues, changed, clipping, crushing }
+}
+
+export function patchRatioDeviation(target: RGB, measured: RGB): number {
+    const targetMean = average(channels.map((channel) => target[channel]))
+    const measuredMean = average(channels.map((channel) => measured[channel]))
+    if (targetMean <= 0 || measuredMean <= 0) return 0
+
+    return Math.max(...channels.map((channel) =>
+        Math.abs(measured[channel] / measuredMean - target[channel] / targetMean),
+    ))
+}
+
+export function buildDynamicPatchQueue(measurements: Measurements): Patch[] {
+    const requiredIds = new Set(['white', 'mid-gray', 'dark-gray'])
+    const scored = patches
+        .map((patch, index) => ({ patch, index, deviation: measurements[patch.id] ? patchRatioDeviation(patch.target, measurements[patch.id]) : 0 }))
+        .filter(({ patch, deviation }) => patch.id !== 'black' && !requiredIds.has(patch.id) && deviation > 0.04)
+        .sort((a, b) => b.deviation - a.deviation || a.index - b.index)
+        .slice(0, 4)
+
+    const selectedIds = new Set(scored.map(({ patch }) => patch.id))
+    const extras = patches.filter((patch) => selectedIds.has(patch.id))
+
+    return [...patches.filter((patch) => requiredIds.has(patch.id)), ...extras]
 }
 
 export function neutralDeviation(measured: { r: number; g: number; b: number }) {

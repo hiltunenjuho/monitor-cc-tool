@@ -9,12 +9,12 @@ import {
     RotateCcw,
     SlidersHorizontal,
 } from 'lucide-react'
-import { patches, refinementPatches } from './data/patches'
+import { patches } from './data/patches'
 import type { CalibrationResult, Channel, Measurements, RGB, SavedProfile, SliderSettings } from './types/calibration'
-import { calibrate, DEFAULT_SETTINGS, neutralDeviation } from './utils/calibrationEngine'
+import { buildDynamicPatchQueue, calibrate, DEFAULT_SETTINGS, neutralDeviation, patchRatioDeviation } from './utils/calibrationEngine'
 
 type Phase = 'setup' | 'measurement' | 'settings' | 'satisfaction' | 'final'
-type PassMode = 'full' | 'refinement'
+type PassMode = 'full' | 'dynamic'
 
 const channels: Channel[] = ['r', 'g', 'b']
 const channelNames: Record<Channel, string> = { r: 'Red', g: 'Green', b: 'Blue' }
@@ -92,9 +92,8 @@ function SettingsTable({ result, previous }: { result: CalibrationResult; previo
                         const key = `${group}-${channel}`
                         const changed = result.changed.includes(key)
                         return (
-                            <span key={channel} className={changed ? 'font-semibold text-lime-300' : 'font-mono text-white'}>
-                                {result.settings[group][channel]}
-                                {changed && <span className="ml-1 text-[9px] text-white/35">{previous[group][channel]}→</span>}
+                            <span key={channel} className={changed ? 'rounded-sm border border-lime-300/30 bg-lime-300/10 px-2 py-1 font-mono font-bold text-lime-300' : 'font-mono text-white'}>
+                                {changed ? `${previous[group][channel]} → ${result.settings[group][channel]}` : result.settings[group][channel]}
                             </span>
                         )
                     })}
@@ -109,8 +108,12 @@ export default function App() {
     const [monitorName, setMonitorName] = useState('')
     const [boost, setBoost] = useState(false)
     const [checked, setChecked] = useState<boolean[]>(checklistItems.map(() => false))
+    const [loadedProfileName, setLoadedProfileName] = useState<string | null>(null)
     const [profiles, setProfiles] = useState<SavedProfile[]>(loadProfiles)
     const [mode, setMode] = useState<PassMode>('full')
+    const [passCount, setPassCount] = useState(1)
+    const [activePatches, setActivePatches] = useState(patches)
+    const [repeatCurrentPatch, setRepeatCurrentPatch] = useState(false)
     const [patchIndex, setPatchIndex] = useState(0)
     const [input, setInput] = useState(emptyInput)
     const [measurements, setMeasurements] = useState<Measurements>({})
@@ -119,8 +122,13 @@ export default function App() {
     const [result, setResult] = useState<CalibrationResult | null>(null)
     const [copied, setCopied] = useState(false)
 
-    const activePatches = mode === 'full' ? patches : refinementPatches
     const patch = activePatches[patchIndex] ?? patches[0]
+    const dynamicChecklistItems = useMemo(() => {
+        if (!loadedProfileName) return checklistItems
+        const next = [...checklistItems]
+        next[4] = `Verify IGCC matches saved "${loadedProfileName}" values: Brightness (${settings.brightness.r}/${settings.brightness.g}/${settings.brightness.b}), Contrast (${settings.contrast.r}/${settings.contrast.g}/${settings.contrast.b}) (do NOT reset to defaults).`
+        return next
+    }, [loadedProfileName, settings])
     const isComplete = checked.every(Boolean)
     const measuredRgb: RGB = {
         r: Math.max(0, Math.min(255, Number(input.r) || 0)),
@@ -146,6 +154,11 @@ export default function App() {
         setMode(nextMode)
         setPatchIndex(0)
         setInput(emptyInput)
+        setRepeatCurrentPatch(false)
+        if (nextMode === 'full') {
+            setPassCount(1)
+            setActivePatches(patches)
+        }
         setPhase('measurement')
     }
 
@@ -153,6 +166,36 @@ export default function App() {
         if (channels.some((channel) => input[channel] === '')) return
         const updated = { ...measurements, [patch.id]: measuredRgb }
         setMeasurements(updated)
+
+        if (mode === 'dynamic') {
+            if (patchRatioDeviation(patch.target, measuredRgb) > 0.045) {
+                const oldSettings = cloneSettings(settings)
+                const immediate = calibrate(updated, settings, false)
+                if (immediate.changed.length > 0) {
+                    setPreviousSettings(oldSettings)
+                    setResult(immediate)
+                    setSettings(immediate.settings)
+                    setRepeatCurrentPatch(true)
+                    setPhase('settings')
+                    return
+                }
+            }
+
+            if (patchIndex < activePatches.length - 1) {
+                setPatchIndex((index) => index + 1)
+                setInput(emptyInput)
+                return
+            }
+
+            const oldSettings = cloneSettings(settings)
+            const next = calibrate(updated, settings, false)
+            setPreviousSettings(oldSettings)
+            setResult(next)
+            setSettings(next.settings)
+            setPhase(next.changed.length > 0 ? 'settings' : 'satisfaction')
+            return
+        }
+
         if (patchIndex < activePatches.length - 1) {
             setPatchIndex((index) => index + 1)
             setInput(emptyInput)
@@ -160,11 +203,11 @@ export default function App() {
         }
 
         const oldSettings = cloneSettings(settings)
-        const next = calibrate(updated, settings, mode === 'full' && boost)
+        const next = calibrate(updated, settings, boost)
         setPreviousSettings(oldSettings)
         setResult(next)
         setSettings(next.settings)
-        setPhase(mode === 'full' ? 'settings' : 'satisfaction')
+        setPhase('settings')
     }
 
     function backMeasurement() {
@@ -177,8 +220,29 @@ export default function App() {
 
     function loadProfile(profile: SavedProfile) {
         setMonitorName(profile.name)
+        setLoadedProfileName(profile.name)
+        setChecked(checklistItems.map(() => false))
         setSettings(cloneSettings(profile.settings))
         setPreviousSettings(cloneSettings(profile.settings))
+    }
+
+    function continueAfterSettings() {
+        if (repeatCurrentPatch) {
+            setRepeatCurrentPatch(false)
+            setMode('dynamic')
+            setInput(emptyInput)
+            setPhase('measurement')
+            return
+        }
+
+        setPassCount((count) => count + 1)
+        const nextPatches = buildDynamicPatchQueue(measurements)
+        setActivePatches(nextPatches)
+        setPatchIndex(0)
+        setInput(emptyInput)
+        setRepeatCurrentPatch(false)
+        setMode('dynamic')
+        setPhase('measurement')
     }
 
     function increaseBrightness() {
@@ -219,7 +283,11 @@ export default function App() {
         setMonitorName('')
         setBoost(false)
         setChecked(checklistItems.map(() => false))
+        setLoadedProfileName(null)
         setMode('full')
+        setPassCount(1)
+        setActivePatches(patches)
+        setRepeatCurrentPatch(false)
         setPatchIndex(0)
         setInput(emptyInput)
         setMeasurements({})
@@ -262,20 +330,18 @@ export default function App() {
                                     <h2 className="text-sm font-semibold">Setup checklist</h2>
                                 </div>
                                 <div className="flex items-center gap-3">
-                                    {!isComplete && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setChecked(checklistItems.map(() => true))}
-                                            className="text-[11px] font-semibold underline underline-offset-2 text-lime-300/80 transition hover:text-lime-300"
-                                        >
-                                            Check all
-                                        </button>
-                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => setChecked(dynamicChecklistItems.map(() => true))}
+                                        className="text-[11px] font-semibold underline underline-offset-2 text-lime-300/80 transition hover:text-lime-300"
+                                    >
+                                        Check all
+                                    </button>
                                     <span className="font-mono text-[11px] text-white/40">{checked.filter(Boolean).length}/{checked.length}</span>
                                 </div>
                             </div>
                             <div className="space-y-1.5">
-                                {checklistItems.map((item, index) => (
+                                {dynamicChecklistItems.map((item, index) => (
                                     <label key={item} className={`check-row ${checked[index] ? 'border-lime-300/30 bg-lime-300/[0.06]' : ''}`}>
                                         <input className="sr-only" type="checkbox" checked={checked[index]} onChange={() => setChecked((items) => items.map((item, itemIndex) => itemIndex === index ? !item : item))} />
                                         <span className={`check-box ${checked[index] ? 'border-lime-300 bg-lime-300 text-black' : ''}`}>{checked[index] && <Check size={12} strokeWidth={3} />}</span>
@@ -304,7 +370,7 @@ export default function App() {
                 {phase === 'measurement' && (
                     <div className="space-y-5 p-5">
                         <div className="flex items-center justify-between">
-                            <p className="eyebrow">{mode === 'full' ? 'Measurement pass' : 'Verification pass'}</p>
+                            <p className="eyebrow">{mode === 'full' ? 'Measurement pass' : `Dynamic pass ${passCount}`}</p>
                             <span className="font-mono text-xs text-white/45">{patchIndex + 1} / {activePatches.length}</span>
                         </div>
                         <div className="h-1 bg-white/10"><div className="h-full bg-lime-300" style={{ width: `${((patchIndex + 1) / activePatches.length) * 100}%` }} /></div>
@@ -325,7 +391,7 @@ export default function App() {
                             </div>
                         </section>
 
-                        <form key={patch.id} onSubmit={(event) => { event.preventDefault(); submitMeasurement() }} className="space-y-4">
+                        <form key={`${patch.id}-${passCount}-${patchIndex}`} onSubmit={(event) => { event.preventDefault(); submitMeasurement() }} className="space-y-4">
                             <div className="grid grid-cols-3 gap-2">
                                 {channels.map((channel) => (
                                     <label key={channel}>
@@ -356,10 +422,11 @@ export default function App() {
 
                 {phase === 'settings' && result && (
                     <div className="space-y-5 p-5">
-                        <div className="flex items-center gap-2 text-lime-300"><SlidersHorizontal size={18} /><span className="eyebrow text-lime-300">Apply in IGCC</span></div>
+                        <div className="border border-lime-300/40 bg-lime-300/10 p-3"><div className="flex items-center gap-2 text-lime-300"><SlidersHorizontal size={18} /><span className="text-sm font-bold uppercase">Action Required: Update IGCC</span></div></div>
                         <div>
                             <h2 className="text-xl font-semibold">Calibrated six-slider values</h2>
-                            <p className="mt-2 text-xs leading-relaxed text-white/50">Change the six IGCC sliders to the exact values below before continuing.</p>
+                            <p className="mt-2 text-xs leading-relaxed text-white/60">Change the highlighted IGCC sliders from their previous values to the new values below.</p>
+                            <p className="mt-2 text-xs font-semibold text-lime-300">{repeatCurrentPatch ? `Then re-measure the current ${patch.name} patch before continuing.` : 'Then continue to the next dynamic pass.'}</p>
                         </div>
                         <SettingsTable result={result} previous={previousSettings} />
                         <div className="space-y-2">
@@ -370,7 +437,7 @@ export default function App() {
                                 </div>
                             ))}
                         </div>
-                        <button className="primary-button w-full" onClick={() => beginPass('refinement')}>Settings applied - run verification</button>
+                        <button className="primary-button w-full" onClick={continueAfterSettings}>{repeatCurrentPatch ? `Settings applied - re-measure ${patch.name}` : 'Settings applied - continue dynamic pass'}</button>
                     </div>
                 )}
 
@@ -380,7 +447,7 @@ export default function App() {
                         <div>
                             <p className="eyebrow">Verification complete</p>
                             <h2 className="mt-1 text-xl font-semibold">Brightness satisfaction</h2>
-                            <p className="mt-2 text-xs leading-relaxed text-white/50">The refinement pass has checked tonal separation, channel balance, and clipping protection.</p>
+                            <p className="mt-2 text-xs leading-relaxed text-white/50">The dynamic pass has checked tonal separation, channel balance, and clipping protection.</p>
                         </div>
                         <div className="border border-white/10 bg-white/[0.03] p-3">
                             <div className="flex items-center justify-between text-xs"><span className="text-white/45">Current balance deviation</span><span className="font-mono text-lime-300">{neutralDeviation(measurements['mid-gray'] ?? { r: 0, g: 0, b: 0 }) * 100 < 3 ? '< 3%' : `${(neutralDeviation(measurements['mid-gray'] ?? { r: 0, g: 0, b: 0 }) * 100).toFixed(1)}%`}</span></div>
