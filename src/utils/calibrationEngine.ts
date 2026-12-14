@@ -1,5 +1,6 @@
-import { patches } from '../data/patches'
+import { getPatchName, patches } from '../data/patches'
 import type { CalibrationResult, Channel, Measurements, Patch, RGB, SliderGroup, SliderSettings } from '../types/calibration'
+import { formatTranslation, translations, type Lang } from '../i18n/translations'
 import { compensateMeasurements } from './phoneProfiles'
 
 export const DEFAULT_SETTINGS: SliderSettings = {
@@ -34,10 +35,13 @@ export function calibrate(
     current: SliderSettings = DEFAULT_SETTINGS,
     brightnessBoost = false,
     phoneProfile?: string,
+    lang: Lang = 'en',
 ): CalibrationResult {
     const compensatedMeasurements = compensateMeasurements(measurements, phoneProfile)
     const settings = copySettings(current)
     const issues: string[] = []
+    const text = translations[lang]
+    const engine = text.engine
     let clipping = false
     const crushing = false
 
@@ -63,12 +67,17 @@ export function calibrate(
             if (delta === 0 || settings[group][channel] >= 100) return
 
             settings[group][channel] = clamp(settings[group][channel] + delta)
-            issues.push(`${channel.toUpperCase()} channel is weak in ${label}; ${group} lifted by +${delta}.`)
+            issues.push(formatTranslation(engine.weakChannel, {
+                channel: channel.toUpperCase(),
+                label,
+                group: text[group],
+                delta,
+            }))
         })
     }
 
-    balanceNeutralPatches(['mid-gray'], 'brightness', '50% neutral gray')
-    balanceNeutralPatches(['light-gray', 'white'], 'contrast', 'highlights')
+    balanceNeutralPatches(['mid-gray'], 'brightness', engine.balanceLabel.midGray)
+    balanceNeutralPatches(['light-gray', 'white'], 'contrast', engine.balanceLabel.highlights)
 
     const white = compensatedMeasurements.white
     const nearWhite = compensatedMeasurements['near-white']
@@ -78,7 +87,7 @@ export function calibrate(
         const separation = whiteLuma > 0 ? 1 - luma(nearWhite) / whiteLuma : 1
         if (separation < 0.015) {
             clipping = true
-            issues.push('Highlight clipping detected between near-white and white. Contrast reduced by 2 to preserve detail.')
+            issues.push(engine.highlightClipping)
             channels.forEach((channel) => {
                 settings.contrast[channel] = clamp(settings.contrast[channel] - 2)
             })
@@ -114,22 +123,26 @@ export function calibrate(
         const dominantTrim = Math.max(0, ...bleedEvents.filter((event) => event.dominant === channel).map((event) => event.trim))
         if (lift > 0) {
             settings.brightness[channel] = clamp(settings.brightness[channel] + lift)
-            issues.push(`${channel.toUpperCase()} brightness lifted by +${lift} to recover from dominant-channel bleed.`)
+            issues.push(formatTranslation(engine.bleedLift, { channel: channel.toUpperCase(), lift }))
         }
 
         if (dominantTrim > 0) {
             if (settings.contrast[channel] > 4) {
                 settings.contrast[channel] = clamp(settings.contrast[channel] - dominantTrim)
-                issues.push(`${channel.toUpperCase()} contrast trimmed by -${dominantTrim} to control dominant-channel bleed.`)
+                issues.push(formatTranslation(engine.bleedTrim, { channel: channel.toUpperCase(), trim: dominantTrim }))
             } else {
                 const drop = Math.min(6, 3 + Math.round(dominantTrim / 2))
                 settings.brightness[channel] = clamp(settings.brightness[channel] - drop)
-                issues.push(`${channel.toUpperCase()} contrast is already low; brightness trimmed by ${drop} to control bleed.`)
+                issues.push(formatTranslation(engine.bleedFallback, { channel: channel.toUpperCase(), drop }))
             }
         }
     })
     bleedEvents.forEach((event) => {
-        issues.push(`${event.dominant.toUpperCase()} bleed on ${event.patchId} is ${Math.round(event.ratio * 100)}%; weaker channels were lifted.`)
+        issues.push(formatTranslation(engine.bleedDetected, {
+            dominant: event.dominant.toUpperCase(),
+            patch: getPatchName(event.patchId, lang),
+            ratio: Math.round(event.ratio * 100),
+        }))
     })
 
     if (brightnessBoost) {
@@ -139,9 +152,7 @@ export function calibrate(
             settings.brightness[channel] = clamp(settings.brightness[channel] + brightnessStep)
             settings.contrast[channel] = clamp(settings.contrast[channel] + contrastStep)
         })
-        issues.push(clipping
-            ? 'Brightness boost applied with +4 brightness and no contrast increase to protect highlights.'
-            : 'Brightness boost applied with +8 brightness and +3 contrast across all channels.')
+        issues.push(clipping ? engine.boostClipping : engine.boostNormal)
     }
 
     const changed: string[] = []
@@ -152,7 +163,7 @@ export function calibrate(
         })
 
     if (!issues.length && !changed.length) {
-        issues.push('No correction needed. Measured channels are balanced within tolerance.')
+        issues.push(engine.noCorrection)
     }
 
     return { settings, issues, changed, clipping, crushing }

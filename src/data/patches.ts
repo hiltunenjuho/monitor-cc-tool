@@ -1,4 +1,5 @@
 import type { Patch } from '../types/calibration'
+import { translations, type Lang } from '../i18n/translations'
 
 export const patches: Patch[] = [
     { id: 'white', name: 'Pure White', target: { r: 255, g: 255, b: 255 }, category: 'neutral' },
@@ -15,3 +16,8 @@ export const patches: Patch[] = [
 export const refinementPatchIds = patches.map((patch) => patch.id)
 
 export const refinementPatches = patches.filter((patch) => refinementPatchIds.includes(patch.id))
+
+export function getPatchName(id: string, lang: Lang): string {
+    const names = translations[lang].patchNames
+    return names[id as keyof typeof names] ?? patches.find((patch) => patch.id === id)?.name ?? id
+}
