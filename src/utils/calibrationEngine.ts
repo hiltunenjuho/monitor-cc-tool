@@ -18,16 +18,41 @@ const copySettings = (settings: SliderSettings): SliderSettings => ({
     contrast: { ...settings.contrast },
 })
 
-const stepSize = (error: number, group: SliderGroup): number => {
-    if (error <= 0.025) return 0
-    if (group === 'brightness') {
-        if (error <= 0.05) return error < 0.038 ? 1 : 2
-        if (error <= 0.12) return 4 + Math.round(((error - 0.05) / 0.07) * 3)
-        return Math.min(18, 8 + Math.round(((error - 0.12) / 0.2) * 10))
+const zeroSumSteps = (values: RGB): RGB => {
+    const rounded = Object.fromEntries(channels.map((channel) => [channel, Math.round(values[channel])])) as RGB
+    let remainder = -channels.reduce((sum, channel) => sum + rounded[channel], 0)
+
+    while (remainder !== 0) {
+        const direction = Math.sign(remainder)
+        const candidates = channels.filter((channel) => direction > 0
+            ? values[channel] > 0 || Math.abs(values[channel]) < 0.000001
+            : values[channel] < 0 || Math.abs(values[channel]) < 0.000001)
+        const ordered = (candidates.length ? candidates : channels).slice().sort((a, b) => {
+            const adjustmentNeedA = direction * (values[a] - rounded[a])
+            const adjustmentNeedB = direction * (values[b] - rounded[b])
+            return adjustmentNeedB - adjustmentNeedA
+        })
+        rounded[ordered[0]] += direction
+        remainder -= direction
     }
-    if (error <= 0.05) return 1
-    if (error <= 0.12) return 2 + Math.round((error - 0.05) / 0.07)
-    return Math.min(6, 3 + Math.round(((error - 0.12) / 0.2) * 3))
+
+    return rounded
+}
+
+const correctionMagnitude = (error: number, minimum: number, maximum: number, deadzone: number, fullScale: number) => {
+    if (error <= deadzone) return 0
+    return Math.min(maximum, minimum + Math.round(((error - deadzone) / (fullScale - deadzone)) * (maximum - minimum)))
+}
+
+const relativeChannelErrors = (samples: RGB[]): RGB => {
+    if (!samples.length) return { r: 0, g: 0, b: 0 }
+    return Object.fromEntries(channels.map((channel) => [
+        channel,
+        average(samples.map((sample) => {
+            const mean = average(channels.map((candidate) => sample[candidate]))
+            return mean > 0 ? (mean - sample[channel]) / mean : 0
+        })),
+    ])) as RGB
 }
 
 export function calibrate(
@@ -39,34 +64,88 @@ export function calibrate(
 ): CalibrationResult {
     const compensatedMeasurements = compensateMeasurements(measurements, phoneProfile)
     const settings = copySettings(current)
+    const currentBrightnessAvg = average(channels.map((channel) => current.brightness[channel]))
+    const currentContrastAvg = average(channels.map((channel) => current.contrast[channel]))
+    const brightnessOffsets: RGB = { r: 0, g: 0, b: 0 }
+    const contrastOffsets: RGB = { r: 0, g: 0, b: 0 }
     const issues: string[] = []
     const text = translations[lang]
     const engine = text.engine
     let clipping = false
     const crushing = false
 
-    const balanceNeutralPatches = (ids: string[], group: SliderGroup, label: string) => {
-        const samples = ids.flatMap((id) => (compensatedMeasurements[id] ? [compensatedMeasurements[id]] : []))
-        if (!samples.length) return
+    const applyOffsets = (group: SliderGroup, offsets: RGB) => {
+        channels.forEach((channel) => {
+            if (group === 'brightness') {
+                brightnessOffsets[channel] += offsets[channel]
+            } else {
+                contrastOffsets[channel] += offsets[channel]
+            }
+        })
+    }
 
-        const relativeErrors = Object.fromEntries(channels.map((channel) => [
-            channel,
-            average(samples.map((sample) => {
-                const mean = average(channels.map((candidate) => sample[candidate]))
-                return mean > 0 ? (mean - sample[channel]) / mean : 0
-            })),
-        ])) as RGB
-        const signedSteps = Object.fromEntries(channels.map((channel) => [
-            channel,
-            Math.sign(relativeErrors[channel]) * stepSize(Math.abs(relativeErrors[channel]), group),
-        ])) as RGB
-        const upwardShift = Math.min(...channels.map((channel) => signedSteps[channel]))
+    const primaryChannels: Record<string, Channel> = { red: 'r', green: 'g', blue: 'b' }
+    const dominance: RGB = { r: 0, g: 0, b: 0 }
+    const bleedEvents: Array<{ patchId: string; dominant: Channel; ratio: number }> = []
+
+    Object.entries(primaryChannels).forEach(([patchId, activeChannel]) => {
+        const sample = compensatedMeasurements[patchId]
+        if (!sample || sample[activeChannel] <= 0) return
 
         channels.forEach((channel) => {
-            const delta = Math.max(0, Math.round(signedSteps[channel] - upwardShift))
-            if (delta === 0 || settings[group][channel] >= 100) return
+            if (channel === activeChannel) return
+            const ratio = sample[channel] / sample[activeChannel]
+            const excessBleed = ratio - 0.16
+            if (excessBleed <= 0.04) return
 
-            settings[group][channel] = clamp(settings[group][channel] + delta)
+            dominance[channel] += excessBleed
+            dominance[activeChannel] -= excessBleed
+            bleedEvents.push({ patchId, dominant: channel, ratio })
+        })
+    })
+
+    if (bleedEvents.length) {
+        const peakDominance = Math.max(...channels.map((channel) => Math.abs(dominance[channel])))
+        const brightnessMagnitude = correctionMagnitude(peakDominance, 2, 7, 0.04, 0.35)
+        const contrastMagnitude = correctionMagnitude(peakDominance, 1, 4, 0.04, 0.35)
+        const normalized = Object.fromEntries(channels.map((channel) => [
+            channel,
+            peakDominance > 0 ? -dominance[channel] / peakDominance : 0,
+        ])) as RGB
+
+        applyOffsets('brightness', zeroSumSteps({
+            r: normalized.r * brightnessMagnitude,
+            g: normalized.g * brightnessMagnitude,
+            b: normalized.b * brightnessMagnitude,
+        }))
+        applyOffsets('contrast', zeroSumSteps({
+            r: normalized.r * contrastMagnitude,
+            g: normalized.g * contrastMagnitude,
+            b: normalized.b * contrastMagnitude,
+        }))
+        bleedEvents.forEach((event) => {
+            issues.push(formatTranslation(engine.bleedDetected, {
+                dominant: event.dominant.toUpperCase(),
+                patch: getPatchName(event.patchId, lang),
+                ratio: Math.round(event.ratio * 100),
+            }))
+        })
+    }
+
+    const neutralOffsets = (ids: string[], minimum: number, maximum: number, label: string, group: SliderGroup) => {
+        const samples = ids.flatMap((id) => (compensatedMeasurements[id] ? [compensatedMeasurements[id]] : []))
+        const errors = relativeChannelErrors(samples)
+        const raw = Object.fromEntries(channels.map((channel) => {
+            const error = errors[channel]
+            const magnitude = correctionMagnitude(Math.abs(error), minimum, maximum, 0.025, 0.24)
+            return [channel, Math.sign(error) * magnitude]
+        })) as RGB
+        const offsets = zeroSumSteps(raw)
+
+        applyOffsets(group, offsets)
+        channels.forEach((channel) => {
+            const delta = offsets[channel]
+            if (delta <= 0) return
             issues.push(formatTranslation(engine.weakChannel, {
                 channel: channel.toUpperCase(),
                 label,
@@ -76,83 +155,44 @@ export function calibrate(
         })
     }
 
-    balanceNeutralPatches(['mid-gray'], 'brightness', engine.balanceLabel.midGray)
-    balanceNeutralPatches(['light-gray', 'white'], 'contrast', engine.balanceLabel.highlights)
+    neutralOffsets(['mid-gray'], 1, 7, engine.balanceLabel.midGray, 'brightness')
+    neutralOffsets(['light-gray', 'white'], 1, 3, engine.balanceLabel.highlights, 'contrast')
+
+    channels.forEach((channel) => {
+        settings.brightness[channel] = clamp(current.brightness[channel] + brightnessOffsets[channel])
+        settings.contrast[channel] = clamp(current.contrast[channel] + contrastOffsets[channel])
+    })
+
+    const recenterGroup = (group: SliderGroup, targetAverage: number) => {
+        const currentAverage = average(channels.map((channel) => settings[group][channel]))
+        const correction = targetAverage - currentAverage
+        const centered = zeroSumSteps({ r: correction, g: 0, b: -correction })
+        channels.forEach((channel) => {
+            settings[group][channel] = clamp(settings[group][channel] + centered[channel])
+        })
+    }
+
+    recenterGroup('brightness', currentBrightnessAvg)
+    recenterGroup('contrast', currentContrastAvg)
 
     const white = compensatedMeasurements.white
     const nearWhite = compensatedMeasurements['near-white']
-    const averageContrast = average(channels.map((channel) => current.contrast[channel]))
-    if (white && nearWhite && averageContrast > 25) {
+    if (white && nearWhite) {
         const whiteLuma = luma(white)
         const separation = whiteLuma > 0 ? 1 - luma(nearWhite) / whiteLuma : 1
-        if (separation < 0.015) {
-            clipping = true
-            issues.push(engine.highlightClipping)
-            channels.forEach((channel) => {
-                settings.contrast[channel] = clamp(settings.contrast[channel] - 2)
-            })
-        }
+        clipping = separation < 0.015
     }
 
-    const primaryChannels: Record<string, Channel> = { red: 'r', green: 'g', blue: 'b' }
-    const bleedEvents: Array<{ patchId: string; dominant: Channel; ratio: number; lift: number; trim: number }> = []
-    Object.entries(primaryChannels).forEach(([patchId, activeChannel]) => {
-        const sample = compensatedMeasurements[patchId]
-        if (!sample) return
-
-        const activeLevel = sample[activeChannel]
-        if (activeLevel <= 0) return
-
-        channels.forEach((channel) => {
-            if (channel === activeChannel) return
-            const bleedRatio = sample[channel] / activeLevel
-            if (bleedRatio <= 0.15) return
-
-            bleedEvents.push({
-                patchId,
-                dominant: channel,
-                ratio: bleedRatio,
-                lift: Math.min(14, 6 + Math.round(((Math.min(bleedRatio, 0.55) - 0.15) / 0.4) * 8)),
-                trim: Math.min(5, 2 + Math.round((Math.min(bleedRatio, 0.55) - 0.15) * 10)),
-            })
-        })
-    })
-
-    channels.forEach((channel) => {
-        const lift = Math.max(0, ...bleedEvents.filter((event) => event.dominant !== channel).map((event) => event.lift))
-        const dominantTrim = Math.max(0, ...bleedEvents.filter((event) => event.dominant === channel).map((event) => event.trim))
-        if (lift > 0) {
-            settings.brightness[channel] = clamp(settings.brightness[channel] + lift)
-            issues.push(formatTranslation(engine.bleedLift, { channel: channel.toUpperCase(), lift }))
-        }
-
-        if (dominantTrim > 0) {
-            if (settings.contrast[channel] > 4) {
-                settings.contrast[channel] = clamp(settings.contrast[channel] - dominantTrim)
-                issues.push(formatTranslation(engine.bleedTrim, { channel: channel.toUpperCase(), trim: dominantTrim }))
-            } else {
-                const drop = Math.min(6, 3 + Math.round(dominantTrim / 2))
-                settings.brightness[channel] = clamp(settings.brightness[channel] - drop)
-                issues.push(formatTranslation(engine.bleedFallback, { channel: channel.toUpperCase(), drop }))
-            }
-        }
-    })
-    bleedEvents.forEach((event) => {
-        issues.push(formatTranslation(engine.bleedDetected, {
-            dominant: event.dominant.toUpperCase(),
-            patch: getPatchName(event.patchId, lang),
-            ratio: Math.round(event.ratio * 100),
-        }))
-    })
-
     if (brightnessBoost) {
-        const brightnessStep = clipping ? 4 : 8
-        const contrastStep = clipping ? 0 : 3
-        channels.forEach((channel) => {
-            settings.brightness[channel] = clamp(settings.brightness[channel] + brightnessStep)
-            settings.contrast[channel] = clamp(settings.contrast[channel] + contrastStep)
-        })
-        issues.push(clipping ? engine.boostClipping : engine.boostNormal)
+        if (clipping) {
+            issues.push(engine.highlightClipping)
+            issues.push(engine.boostClipping)
+        } else {
+            channels.forEach((channel) => {
+                settings.brightness[channel] = Math.min(72, settings.brightness[channel] + 5)
+                settings.contrast[channel] = Math.min(35, settings.contrast[channel] + 2)
+            })
+        }
     }
 
     const changed: string[] = []

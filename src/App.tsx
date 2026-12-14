@@ -340,7 +340,7 @@ export default function App() {
         }
 
         const oldSettings = cloneSettings(settings)
-        const next = calibrate(updated, settings, boost, phoneModel, lang)
+        const next = calibrate(updated, settings, false, phoneModel, lang)
         setPreviousSettings(oldSettings)
         setResultBoost(boost)
         setResult(next)
@@ -844,9 +844,14 @@ export default function App() {
                             <div className="border border-white/10 bg-white/[0.03] p-3">
                                 <div className="flex items-center justify-between text-xs"><span className="text-zinc-100/45">{text.balanceDeviation}</span><span className="font-mono text-lime-300">{grayError * 100 < 3 ? '< 3%' : `${(grayError * 100).toFixed(1)}%`}</span></div>
                             </div>
+                            {boost && (
+                                <div className="border border-lime-300/30 bg-lime-300/[0.08] px-3 py-2 text-[11px] font-semibold text-lime-300">
+                                    {text.boostReady}
+                                </div>
+                            )}
                             <p className="text-sm font-medium">{text.satisfiedQuestion}</p>
                             <div className="grid grid-cols-2 gap-2">
-                                <button className="secondary-button justify-center" onClick={increaseBrightness}>{text.boostIt}</button>
+                                <button className={boost ? 'secondary-button justify-center border-lime-300/50 bg-lime-300/10 text-lime-300' : 'secondary-button justify-center'} onClick={increaseBrightness}>{text.boostIt}</button>
                                 <button className="primary-button" onClick={saveProfile}>{text.saveProfile}</button>
                             </div>
                         </div>

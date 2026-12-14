@@ -5,7 +5,7 @@ PC displays using a smartphone camera and tuning the six channel-specific
 brightness and contrast sliders in **Intel Graphics Command Center (IGCC)**.
 
 The live application is hosted on GitHub Pages at
-[hiltunenjuho.github.io/monitor-cc-tool](https://github.io).
+[hiltunenjuho.github.io/monitor-cc-tool](hiltunenjuho.github.io/monitor-cc-tool).
 
 ## Screenshots
 

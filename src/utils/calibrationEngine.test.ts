@@ -43,46 +43,49 @@ describe('calibrate', () => {
         })
     })
 
-    it('lifts red and blue brightness boldly to recover from dominant green bleed', () => {
+    it('splits dominant green bleed into a zero-sum channel correction', () => {
         const result = calibrate({
             red: { r: 255, g: 85, b: 2 },
             blue: { r: 2, g: 85, b: 255 },
         })
-        expect(result.settings.brightness.r).toBeGreaterThanOrEqual(44)
-        expect(result.settings.brightness.b).toBeGreaterThanOrEqual(44)
-        expect(result.settings.brightness.g).toBe(DEFAULT_SETTINGS.brightness.g)
-        expect(result.settings.contrast.g).toBeLessThan(DEFAULT_SETTINGS.contrast.g)
+        const brightnessMean = Object.values(result.settings.brightness).reduce((sum, value) => sum + value, 0) / 3
+        const contrastMean = Object.values(result.settings.contrast).reduce((sum, value) => sum + value, 0) / 3
+
+        expect(result.settings.brightness.g).toBeLessThan(38)
+        expect(result.settings.brightness.r).toBeGreaterThan(38)
+        expect(result.settings.brightness.b).toBeGreaterThan(38)
+        expect(result.settings.contrast.g).toBeLessThan(17)
+        expect(brightnessMean).toBe(38)
+        expect(contrastMean).toBe(17)
     })
 
-    it('shifts weak gray channels upward instead of lowering the highest channel', () => {
+    it('balances neutral gray symmetrically around the brightness baseline', () => {
         const result = calibrate({ 'mid-gray': { r: 120, g: 105, b: 90 } })
-        expect(result.settings.brightness.r).toBe(DEFAULT_SETTINGS.brightness.r)
-        expect(result.settings.brightness.g).toBeGreaterThan(DEFAULT_SETTINGS.brightness.g)
-        expect(result.settings.brightness.b).toBeGreaterThan(result.settings.brightness.g)
-        expect(Object.values(result.settings.brightness).every((value) => value >= 38)).toBe(true)
+        const brightnessMean = Object.values(result.settings.brightness).reduce((sum, value) => sum + value, 0) / 3
+
+        expect(result.settings.brightness.r).toBeLessThan(38)
+        expect(result.settings.brightness.g).toBe(38)
+        expect(result.settings.brightness.b).toBeGreaterThan(38)
+        expect(brightnessMean).toBe(38)
     })
 
-    it('only protects highlight detail when contrast is above the clipping threshold', () => {
+    it('does not apply a final luminance boost when highlights are clipped', () => {
         const measurements = { white: { r: 210, g: 210, b: 210 }, 'near-white': { r: 209, g: 209, b: 209 } }
-        const defaultContrast = calibrate(measurements, DEFAULT_SETTINGS)
-        const highContrast = calibrate(measurements, {
-            brightness: { ...DEFAULT_SETTINGS.brightness },
-            contrast: { r: 30, g: 30, b: 30 },
-        })
+        const result = calibrate(measurements, DEFAULT_SETTINGS, true)
 
-        expect(defaultContrast.clipping).toBe(false)
-        expect(highContrast.clipping).toBe(true)
-        expect(highContrast.settings.contrast).toEqual({ r: 28, g: 28, b: 28 })
+        expect(result.clipping).toBe(true)
+        expect(result.settings.brightness).toEqual(DEFAULT_SETTINGS.brightness)
+        expect(result.settings.contrast).toEqual(DEFAULT_SETTINGS.contrast)
     })
 
-    it('boosts every brightness slider by 8 when highlights are not clipping', () => {
+    it('boosts every slider equally by a controlled final luminance step', () => {
         const result = calibrate({}, DEFAULT_SETTINGS, true)
-        expect(result.settings.brightness).toEqual({ r: 46, g: 46, b: 46 })
-        expect(result.settings.contrast).toEqual({ r: 20, g: 20, b: 20 })
+        expect(result.settings.brightness).toEqual({ r: 43, g: 43, b: 43 })
+        expect(result.settings.contrast).toEqual({ r: 19, g: 19, b: 19 })
     })
 
-    it('applies phone sensor compensation when a phone profile is provided', () => {
-        const measurements = { 'mid-gray': { r: 130, g: 110, b: 90 } }
+    it('applies phone sensor compensation near the bleed threshold', () => {
+        const measurements = { red: { r: 255, g: 50.8, b: 0 } }
         const uncompensated = calibrate(measurements)
         const compensated = calibrate(measurements, DEFAULT_SETTINGS, false, 'Apple iPhone 15 Pro')
 
