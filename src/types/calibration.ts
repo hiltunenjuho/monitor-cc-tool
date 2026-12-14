@@ -19,6 +19,12 @@ export type CalibrationResult = {
     crushing: boolean
 }
 
+export type PhoneSelection = {
+    brandId: string
+    seriesId: string
+    modelId: string
+}
+
 export type SavedProfile = {
     name: string
     savedAt: string
