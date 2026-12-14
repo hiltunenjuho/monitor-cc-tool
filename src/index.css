@@ -17,7 +17,8 @@
 
     body {
         font-family: "Aptos", "Segoe UI", sans-serif;
-        background: rgb(14 15 17);
+        background: #0a0b0d;
+        overflow-x: hidden;
         -webkit-font-smoothing: antialiased;
     }
 
@@ -102,3 +103,4 @@
     scrollbar-width: thin;
     scrollbar-color: rgb(255 255 255 / 0.2) transparent;
 }
+html:fullscreen, ::backdrop { background: #0a0b0d; }

@@ -502,7 +502,7 @@ export default function App() {
     }, [guideIndex])
 
     return (
-        <main className={`relative w-screen text-zinc-100 ${phase === 'setup' ? 'min-h-screen overflow-y-auto bg-[#0a0b0d]' : 'h-screen overflow-hidden'}`} style={{ backgroundColor: canvasColor }}>
+        <main className={`relative w-full text-zinc-100 ${phase === 'setup' ? 'min-h-screen overflow-y-auto bg-[#0a0b0d]' : 'h-screen overflow-hidden'}`} style={{ backgroundColor: canvasColor }}>
             {phase === 'setup' && (
                 <>
                     <div className="min-h-screen overflow-y-auto bg-[#0a0b0d] lg:hidden">
@@ -876,5 +876,6 @@ export default function App() {
         </main>
     )
 }
+
 
 
