@@ -89,7 +89,9 @@ export function calibrate(
         const errors = relativeChannelErrors(samples)
         const raw = Object.fromEntries(channels.map((channel) => {
             const error = errors[channel]
-            const magnitude = correctionMagnitude(Math.abs(error), minimum, maximum, 0.02, 0.24)
+            const magnitude = error > 0.025
+                ? correctionMagnitude(Math.abs(error), minimum, maximum, 0.025, 0.24)
+                : 0
             return [channel, Math.sign(error) * magnitude]
         })) as RGB
         const offsets = zeroSumSteps(raw)
@@ -107,31 +109,8 @@ export function calibrate(
         })
     }
 
-    neutralOffsets(['mid-gray'], 1, 6, engine.balanceLabel.midGray, 'brightness')
-    neutralOffsets(['white', 'near-white', 'light-gray'], 1, 4, engine.balanceLabel.highlights, 'contrast')
-
-    const primaryPeaks = [
-        { channel: 'r' as const, sample: compensatedMeasurements.red },
-        { channel: 'g' as const, sample: compensatedMeasurements.green },
-        { channel: 'b' as const, sample: compensatedMeasurements.blue },
-    ]
-    if (primaryPeaks.every(({ sample }) => sample)) {
-        const peaks = primaryPeaks.map(({ sample, channel }) => sample![channel])
-        const meanPeak = average(peaks)
-        const peakSpread = meanPeak > 0 ? (Math.max(...peaks) - Math.min(...peaks)) / meanPeak : 0
-        if (peakSpread > 0.06) {
-            const peakErrors = Object.fromEntries(primaryPeaks.map(({ channel }, index) => [
-                channel,
-                meanPeak > 0 ? (meanPeak - peaks[index]) / meanPeak : 0,
-            ])) as RGB
-            const maximumError = Math.max(...channels.map((channel) => Math.abs(peakErrors[channel])))
-            const normalizedOffsets = Object.fromEntries(channels.map((channel) => [
-                channel,
-                maximumError > 0 ? (peakErrors[channel] / maximumError) * 2 : 0,
-            ])) as RGB
-            applyOffsets('contrast', zeroSumSteps(normalizedOffsets))
-        }
-    }
+    neutralOffsets(['mid-gray'], 1, 2, engine.balanceLabel.midGray, 'brightness')
+    neutralOffsets(['white', 'near-white', 'light-gray'], 1, 2, engine.balanceLabel.highlights, 'contrast')
 
     channels.forEach((channel) => {
         settings.brightness[channel] = clamp(current.brightness[channel] + brightnessOffsets[channel])
@@ -139,11 +118,17 @@ export function calibrate(
     })
 
     const recenterGroup = (group: SliderGroup, targetAverage: number) => {
+        const bounds = group === 'brightness'
+            ? { minimum: 30, maximum: brightnessBoost ? 54 : 46 }
+            : { minimum: 10, maximum: brightnessBoost ? 28 : 25 }
         const currentAverage = average(channels.map((channel) => settings[group][channel]))
         const correction = targetAverage - currentAverage
-        const centered = zeroSumSteps({ r: correction, g: 0, b: -correction })
+
         channels.forEach((channel) => {
-            settings[group][channel] = clamp(settings[group][channel] + centered[channel])
+            settings[group][channel] = Math.round(settings[group][channel] + correction)
+        })
+        channels.forEach((channel) => {
+            settings[group][channel] = Math.max(bounds.minimum, Math.min(bounds.maximum, settings[group][channel]))
         })
     }
 
@@ -164,11 +149,16 @@ export function calibrate(
             issues.push(engine.boostClipping)
         } else {
             channels.forEach((channel) => {
-                settings.brightness[channel] = Math.min(72, settings.brightness[channel] + 5)
-                settings.contrast[channel] = Math.min(35, settings.contrast[channel] + 2)
+                settings.brightness[channel] = Math.min(54, settings.brightness[channel] + 5)
+                settings.contrast[channel] = Math.min(28, settings.contrast[channel] + 2)
             })
         }
     }
+
+    channels.forEach((channel) => {
+        settings.brightness[channel] = Math.max(30, Math.min(brightnessBoost ? 54 : 46, settings.brightness[channel]))
+        settings.contrast[channel] = Math.max(10, Math.min(brightnessBoost ? 28 : 25, settings.contrast[channel]))
+    })
 
     const changed: string[] = []
         ; (['brightness', 'contrast'] as SliderGroup[]).forEach((group) => {

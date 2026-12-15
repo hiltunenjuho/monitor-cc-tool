@@ -49,7 +49,7 @@ describe('calibrate', () => {
         })
     })
 
-    it('ignores off-channel Bayer crosstalk on primary patches', () => {
+    it('ignores primary patches and relies only on neutral patches', () => {
         const result = calibrate({
             red: { r: 255, g: 40, b: 40 },
             green: { r: 150, g: 255, b: 20 },
@@ -80,20 +80,15 @@ describe('calibrate', () => {
         expect(contrastMean).toBe(17)
     })
 
-    it('aligns unequal active primary peaks with a gentle contrast nudge', () => {
+    it('keeps unequal primary peaks from changing neutral slider settings', () => {
         const result = calibrate({
             red: { r: 180, g: 80, b: 10 },
             green: { r: 150, g: 255, b: 20 },
             blue: { r: 15, g: 65, b: 255 },
         })
-        const contrastMean = Object.values(result.settings.contrast).reduce((sum, value) => sum + value, 0) / 3
 
         expect(result.settings.brightness).toEqual(DEFAULT_SETTINGS.brightness)
-        expect(result.settings.contrast.r).toBeGreaterThan(17)
-        expect(result.settings.contrast.g).toBeLessThan(17)
-        expect(result.settings.contrast.b).toBeLessThan(17)
-        expect(Math.max(...Object.values(result.settings.contrast)) - Math.min(...Object.values(result.settings.contrast))).toBeLessThanOrEqual(4)
-        expect(contrastMean).toBe(17)
+        expect(result.settings.contrast).toEqual(DEFAULT_SETTINGS.contrast)
     })
 
     it('does not apply a final luminance boost when highlights are clipped', () => {
@@ -111,12 +106,35 @@ describe('calibrate', () => {
         expect(result.settings.contrast).toEqual({ r: 19, g: 19, b: 19 })
     })
 
-    it('applies phone sensor compensation to neutral balance samples', () => {
-        const measurements = { 'mid-gray': { r: 100, g: 104, b: 100 } }
+    it('applies phone sensor compensation to strong neutral balance samples', () => {
+        const measurements = { 'mid-gray': { r: 100, g: 150, b: 100 } }
         const uncompensated = calibrate(measurements)
         const compensated = calibrate(measurements, DEFAULT_SETTINGS, false, 'Samsung Galaxy S24')
 
         expect(compensated.settings.brightness).not.toEqual(uncompensated.settings.brightness)
+    })
+
+    it('ignores neutral noise below the 0.025 threshold', () => {
+        const result = calibrate({ 'mid-gray': { r: 100, g: 102, b: 100 } })
+
+        expect(result.settings.brightness).toEqual(DEFAULT_SETTINGS.brightness)
+        expect(result.settings.contrast).toEqual(DEFAULT_SETTINGS.contrast)
+    })
+
+    it('enforces strict IGCC slider bounds on repeated extreme corrections', () => {
+        const result = calibrate({
+            'mid-gray': { r: 255, g: 0, b: 0 },
+            white: { r: 255, g: 0, b: 0 },
+        }, { brightness: { r: 46, g: 30, b: 30 }, contrast: { r: 25, g: 10, b: 10 } })
+
+        Object.values(result.settings.brightness).forEach((value) => {
+            expect(value).toBeGreaterThanOrEqual(30)
+            expect(value).toBeLessThanOrEqual(46)
+        })
+        Object.values(result.settings.contrast).forEach((value) => {
+            expect(value).toBeGreaterThanOrEqual(10)
+            expect(value).toBeLessThanOrEqual(25)
+        })
     })
 
     it('uses the documented Samsung green-bias multiplier', () => {
