@@ -18,16 +18,22 @@ describe('patch set', () => {
         ])
     })
 
-    it('always keeps the four neutral verification patches and at most three ranked color patches', () => {
+    it('returns the full neutral and primary verification pass regardless of prior measurements', () => {
         const queue = buildDynamicPatchQueue({
             red: { r: 255, g: 40, b: 40 },
             green: { r: 80, g: 255, b: 10 },
             blue: { r: 10, g: 80, b: 255 },
-            cyan: { r: 80, g: 255, b: 255 },
-            magenta: { r: 255, g: 80, b: 255 },
         })
-        expect(queue.slice(0, 4).map((patch) => patch.id)).toEqual(['white', 'near-white', 'light-gray', 'mid-gray'])
-        expect(queue.length).toBeLessThanOrEqual(7)
+
+        expect(queue.map((patch) => patch.id)).toEqual([
+            'white',
+            'near-white',
+            'light-gray',
+            'mid-gray',
+            'red',
+            'green',
+            'blue',
+        ])
     })
 })
 
@@ -43,10 +49,23 @@ describe('calibrate', () => {
         })
     })
 
-    it('splits dominant green bleed into a zero-sum channel correction', () => {
+    it('ignores off-channel Bayer crosstalk on primary patches', () => {
         const result = calibrate({
-            red: { r: 255, g: 85, b: 2 },
-            blue: { r: 2, g: 85, b: 255 },
+            red: { r: 255, g: 40, b: 40 },
+            green: { r: 150, g: 255, b: 20 },
+            blue: { r: 15, g: 65, b: 255 },
+        })
+
+        expect(result.settings.brightness).toEqual(DEFAULT_SETTINGS.brightness)
+        expect(result.settings.contrast).toEqual(DEFAULT_SETTINGS.contrast)
+    })
+
+    it('balances high green neutral samples around the brightness and contrast baselines', () => {
+        const result = calibrate({
+            'mid-gray': { r: 90, g: 150, b: 90 },
+            'light-gray': { r: 170, g: 230, b: 170 },
+            'near-white': { r: 190, g: 250, b: 190 },
+            white: { r: 200, g: 255, b: 200 },
         })
         const brightnessMean = Object.values(result.settings.brightness).reduce((sum, value) => sum + value, 0) / 3
         const contrastMean = Object.values(result.settings.contrast).reduce((sum, value) => sum + value, 0) / 3
@@ -55,18 +74,26 @@ describe('calibrate', () => {
         expect(result.settings.brightness.r).toBeGreaterThan(38)
         expect(result.settings.brightness.b).toBeGreaterThan(38)
         expect(result.settings.contrast.g).toBeLessThan(17)
+        expect(result.settings.contrast.r).toBeGreaterThan(17)
+        expect(result.settings.contrast.b).toBeGreaterThan(17)
         expect(brightnessMean).toBe(38)
         expect(contrastMean).toBe(17)
     })
 
-    it('balances neutral gray symmetrically around the brightness baseline', () => {
-        const result = calibrate({ 'mid-gray': { r: 120, g: 105, b: 90 } })
-        const brightnessMean = Object.values(result.settings.brightness).reduce((sum, value) => sum + value, 0) / 3
+    it('aligns unequal active primary peaks with a gentle contrast nudge', () => {
+        const result = calibrate({
+            red: { r: 180, g: 80, b: 10 },
+            green: { r: 150, g: 255, b: 20 },
+            blue: { r: 15, g: 65, b: 255 },
+        })
+        const contrastMean = Object.values(result.settings.contrast).reduce((sum, value) => sum + value, 0) / 3
 
-        expect(result.settings.brightness.r).toBeLessThan(38)
-        expect(result.settings.brightness.g).toBe(38)
-        expect(result.settings.brightness.b).toBeGreaterThan(38)
-        expect(brightnessMean).toBe(38)
+        expect(result.settings.brightness).toEqual(DEFAULT_SETTINGS.brightness)
+        expect(result.settings.contrast.r).toBeGreaterThan(17)
+        expect(result.settings.contrast.g).toBeLessThan(17)
+        expect(result.settings.contrast.b).toBeLessThan(17)
+        expect(Math.max(...Object.values(result.settings.contrast)) - Math.min(...Object.values(result.settings.contrast))).toBeLessThanOrEqual(4)
+        expect(contrastMean).toBe(17)
     })
 
     it('does not apply a final luminance boost when highlights are clipped', () => {
@@ -84,10 +111,10 @@ describe('calibrate', () => {
         expect(result.settings.contrast).toEqual({ r: 19, g: 19, b: 19 })
     })
 
-    it('applies phone sensor compensation near the bleed threshold', () => {
-        const measurements = { red: { r: 255, g: 50.8, b: 0 } }
+    it('applies phone sensor compensation to neutral balance samples', () => {
+        const measurements = { 'mid-gray': { r: 100, g: 104, b: 100 } }
         const uncompensated = calibrate(measurements)
-        const compensated = calibrate(measurements, DEFAULT_SETTINGS, false, 'Apple iPhone 15 Pro')
+        const compensated = calibrate(measurements, DEFAULT_SETTINGS, false, 'Samsung Galaxy S24')
 
         expect(compensated.settings.brightness).not.toEqual(uncompensated.settings.brightness)
     })

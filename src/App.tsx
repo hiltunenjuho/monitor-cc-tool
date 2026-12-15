@@ -18,7 +18,7 @@ import {
 import { getPatchName, patches } from './data/patches'
 import type { CalibrationResult, Channel, Measurements, PhoneSelection, RGB, SavedProfile, SliderSettings } from './types/calibration'
 import { detectInitialLanguage, formatTranslation, translations, type Lang } from './i18n/translations'
-import { buildDynamicPatchQueue, calibrate, DEFAULT_SETTINGS, neutralDeviation, patchRatioDeviation } from './utils/calibrationEngine'
+import { buildDynamicPatchQueue, calibrate, DEFAULT_SETTINGS, neutralDeviation } from './utils/calibrationEngine'
 import { PHONE_BRANDS } from './utils/phoneProfiles'
 import { CameraPairingCard, createRoomId, LiveCameraPreview, useDesktopPhoneCamera } from './components/WirelessCamera'
 
@@ -217,7 +217,6 @@ export default function App() {
     const [mode, setMode] = useState<PassMode>('full')
     const [passCount, setPassCount] = useState(1)
     const [activePatches, setActivePatches] = useState(patches)
-    const [repeatCurrentPatch, setRepeatCurrentPatch] = useState(false)
     const [patchIndex, setPatchIndex] = useState(0)
     const [input, setInput] = useState(emptyInput)
     const [measurements, setMeasurements] = useState<Measurements>({})
@@ -288,7 +287,6 @@ export default function App() {
         setMode(nextMode)
         setPatchIndex(0)
         setInput(emptyInput)
-        setRepeatCurrentPatch(false)
         if (nextMode === 'full') {
             setPassCount(1)
             setActivePatches(patches)
@@ -303,20 +301,6 @@ export default function App() {
         setMeasurements(updated)
 
         if (mode === 'dynamic') {
-            if (patchRatioDeviation(patch.target, reading) > 0.045) {
-                const oldSettings = cloneSettings(settings)
-                const immediate = calibrate(updated, settings, false, phoneModel, lang)
-                if (immediate.changed.length > 0) {
-                    setPreviousSettings(oldSettings)
-                    setResultBoost(false)
-                    setResult(immediate)
-                    setSettings(immediate.settings)
-                    setRepeatCurrentPatch(true)
-                    setPhase('settings')
-                    return
-                }
-            }
-
             if (patchIndex < activePatches.length - 1) {
                 setPatchIndex((index) => index + 1)
                 setInput(emptyInput)
@@ -394,20 +378,11 @@ export default function App() {
     }
 
     function continueAfterSettings() {
-        if (repeatCurrentPatch) {
-            setRepeatCurrentPatch(false)
-            setMode('dynamic')
-            setInput(emptyInput)
-            setPhase('measurement')
-            return
-        }
-
         setPassCount((count) => count + 1)
         const nextPatches = buildDynamicPatchQueue(measurements)
         setActivePatches(nextPatches)
         setPatchIndex(0)
         setInput(emptyInput)
-        setRepeatCurrentPatch(false)
         setMode('dynamic')
         setPhase('measurement')
     }
@@ -460,7 +435,6 @@ export default function App() {
         setMode('full')
         setPassCount(1)
         setActivePatches(patches)
-        setRepeatCurrentPatch(false)
         setPatchIndex(0)
         setInput(emptyInput)
         setMeasurements({})
@@ -818,7 +792,7 @@ export default function App() {
                             <div>
                                 <h2 className="text-xl font-semibold">{text.calibratedValues}</h2>
                                 <p className="mt-2 text-xs leading-relaxed text-zinc-100/60">{text.settingsInstruction}</p>
-                                <p className="mt-2 text-xs font-semibold text-lime-300">{repeatCurrentPatch ? formatTranslation(text.remeasureInstruction, { patch: getPatchName(patch.id, lang) }) : text.continueInstruction}</p>
+                                <p className="mt-2 text-xs font-semibold text-lime-300">{text.continueInstruction}</p>
                             </div>
                             <SettingsTable result={result} previous={previousSettings} lang={lang} />
                             <div className="space-y-2">
@@ -829,7 +803,7 @@ export default function App() {
                                     </div>
                                 ))}
                             </div>
-                            <button className="primary-button w-full" onClick={continueAfterSettings}>{repeatCurrentPatch ? formatTranslation(text.applyRemeasure, { patch: getPatchName(patch.id, lang) }) : text.applyContinue}</button>
+                            <button className="primary-button w-full" onClick={continueAfterSettings}>{text.applyContinue}</button>
                         </div>
                     )}
 

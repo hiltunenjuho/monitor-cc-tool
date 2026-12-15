@@ -84,60 +84,12 @@ export function calibrate(
         })
     }
 
-    const primaryChannels: Record<string, Channel> = { red: 'r', green: 'g', blue: 'b' }
-    const dominance: RGB = { r: 0, g: 0, b: 0 }
-    const bleedEvents: Array<{ patchId: string; dominant: Channel; ratio: number }> = []
-
-    Object.entries(primaryChannels).forEach(([patchId, activeChannel]) => {
-        const sample = compensatedMeasurements[patchId]
-        if (!sample || sample[activeChannel] <= 0) return
-
-        channels.forEach((channel) => {
-            if (channel === activeChannel) return
-            const ratio = sample[channel] / sample[activeChannel]
-            const excessBleed = ratio - 0.16
-            if (excessBleed <= 0.04) return
-
-            dominance[channel] += excessBleed
-            dominance[activeChannel] -= excessBleed
-            bleedEvents.push({ patchId, dominant: channel, ratio })
-        })
-    })
-
-    if (bleedEvents.length) {
-        const peakDominance = Math.max(...channels.map((channel) => Math.abs(dominance[channel])))
-        const brightnessMagnitude = correctionMagnitude(peakDominance, 2, 7, 0.04, 0.35)
-        const contrastMagnitude = correctionMagnitude(peakDominance, 1, 4, 0.04, 0.35)
-        const normalized = Object.fromEntries(channels.map((channel) => [
-            channel,
-            peakDominance > 0 ? -dominance[channel] / peakDominance : 0,
-        ])) as RGB
-
-        applyOffsets('brightness', zeroSumSteps({
-            r: normalized.r * brightnessMagnitude,
-            g: normalized.g * brightnessMagnitude,
-            b: normalized.b * brightnessMagnitude,
-        }))
-        applyOffsets('contrast', zeroSumSteps({
-            r: normalized.r * contrastMagnitude,
-            g: normalized.g * contrastMagnitude,
-            b: normalized.b * contrastMagnitude,
-        }))
-        bleedEvents.forEach((event) => {
-            issues.push(formatTranslation(engine.bleedDetected, {
-                dominant: event.dominant.toUpperCase(),
-                patch: getPatchName(event.patchId, lang),
-                ratio: Math.round(event.ratio * 100),
-            }))
-        })
-    }
-
     const neutralOffsets = (ids: string[], minimum: number, maximum: number, label: string, group: SliderGroup) => {
         const samples = ids.flatMap((id) => (compensatedMeasurements[id] ? [compensatedMeasurements[id]] : []))
         const errors = relativeChannelErrors(samples)
         const raw = Object.fromEntries(channels.map((channel) => {
             const error = errors[channel]
-            const magnitude = correctionMagnitude(Math.abs(error), minimum, maximum, 0.025, 0.24)
+            const magnitude = correctionMagnitude(Math.abs(error), minimum, maximum, 0.02, 0.24)
             return [channel, Math.sign(error) * magnitude]
         })) as RGB
         const offsets = zeroSumSteps(raw)
@@ -155,8 +107,31 @@ export function calibrate(
         })
     }
 
-    neutralOffsets(['mid-gray'], 1, 7, engine.balanceLabel.midGray, 'brightness')
-    neutralOffsets(['light-gray', 'white'], 1, 3, engine.balanceLabel.highlights, 'contrast')
+    neutralOffsets(['mid-gray'], 1, 6, engine.balanceLabel.midGray, 'brightness')
+    neutralOffsets(['white', 'near-white', 'light-gray'], 1, 4, engine.balanceLabel.highlights, 'contrast')
+
+    const primaryPeaks = [
+        { channel: 'r' as const, sample: compensatedMeasurements.red },
+        { channel: 'g' as const, sample: compensatedMeasurements.green },
+        { channel: 'b' as const, sample: compensatedMeasurements.blue },
+    ]
+    if (primaryPeaks.every(({ sample }) => sample)) {
+        const peaks = primaryPeaks.map(({ sample, channel }) => sample![channel])
+        const meanPeak = average(peaks)
+        const peakSpread = meanPeak > 0 ? (Math.max(...peaks) - Math.min(...peaks)) / meanPeak : 0
+        if (peakSpread > 0.06) {
+            const peakErrors = Object.fromEntries(primaryPeaks.map(({ channel }, index) => [
+                channel,
+                meanPeak > 0 ? (meanPeak - peaks[index]) / meanPeak : 0,
+            ])) as RGB
+            const maximumError = Math.max(...channels.map((channel) => Math.abs(peakErrors[channel])))
+            const normalizedOffsets = Object.fromEntries(channels.map((channel) => [
+                channel,
+                maximumError > 0 ? (peakErrors[channel] / maximumError) * 2 : 0,
+            ])) as RGB
+            applyOffsets('contrast', zeroSumSteps(normalizedOffsets))
+        }
+    }
 
     channels.forEach((channel) => {
         settings.brightness[channel] = clamp(current.brightness[channel] + brightnessOffsets[channel])
@@ -219,20 +194,12 @@ export function patchRatioDeviation(target: RGB, measured: RGB): number {
     ))
 }
 
-export function buildDynamicPatchQueue(measurements: Measurements): Patch[] {
-    const requiredIds = ['white', 'near-white', 'light-gray', 'mid-gray']
-    const required = requiredIds.flatMap((id) => {
+export function buildDynamicPatchQueue(_measurements: Measurements): Patch[] {
+    const coreIds = ['white', 'near-white', 'light-gray', 'mid-gray', 'red', 'green', 'blue']
+    return coreIds.flatMap((id) => {
         const patch = patches.find((candidate) => candidate.id === id)
         return patch ? [patch] : []
     })
-    const scored = patches
-        .map((patch, index) => ({ patch, index, deviation: measurements[patch.id] ? patchRatioDeviation(patch.target, measurements[patch.id]) : 0 }))
-        .filter(({ patch, deviation }) => (patch.category === 'primary' || patch.category === 'secondary') && deviation > 0.04)
-        .sort((a, b) => b.deviation - a.deviation || a.index - b.index)
-        .slice(0, 3)
-        .map(({ patch }) => patch)
-
-    return [...required, ...scored]
 }
 
 export function neutralDeviation(measured: RGB) {
